@@ -2,7 +2,7 @@
 """
 discmaster.py
 ─────────────
-Classic GTK / Brasero-inspired desktop UI for DiscMaster.
+Brasero / Adwaita-inspired Tkinter desktop UI for DiscMaster.
 Wraps discmaster_engine.py with an intuitive, multi-tab optical media recovery and processing studio.
 """
 
@@ -73,10 +73,11 @@ class DiscMasterApp(tk.Tk):
         self.progress_queue = queue.Queue()
         self.active_thread = None
         self.stitch_files_list = []
+        self.drive_display_map = {}
         self.console_visible = True
 
-        # Default paths
-        self.workspace_dir = os.path.dirname(os.path.abspath(__file__))
+        # Default paths (generalized writable user folder)
+        self.workspace_dir = self._default_workspace_dir()
 
         self.setup_styles()
         self.build_menu_bar()
@@ -90,6 +91,103 @@ class DiscMasterApp(tk.Tk):
 
         # Start queue processing
         self.after(100, self.process_queues)
+
+    @staticmethod
+    def _default_workspace_dir():
+        """Return a generalized writable default workspace directory."""
+        home_dir = os.path.expanduser("~")
+        candidates = [
+            os.path.join(home_dir, "Videos"),
+            os.path.join(home_dir, "Documents"),
+            home_dir,
+            os.getcwd(),
+        ]
+        for path in candidates:
+            if os.path.isdir(path) and os.access(path, os.W_OK):
+                return os.path.abspath(path)
+        return os.path.abspath(os.getcwd())
+
+    @staticmethod
+    def _normalize_user_path(raw_path: str) -> str:
+        """Expand ~ and normalize a user-entered filesystem or device path."""
+        cleaned = (raw_path or "").strip().strip('"').strip("'")
+        if not cleaned:
+            return ""
+        expanded = os.path.expanduser(cleaned)
+        # Keep raw Linux device nodes (/dev/sr0) or Windows drive roots (E:) clean
+        if sys.platform == "win32" and len(expanded) == 2 and expanded[1] == ":":
+            return expanded.upper()
+        if expanded.startswith("/dev/"):
+            return expanded
+        return os.path.abspath(expanded)
+
+    def prompt_for_path(self, title: str, prompt_text: str, initial_value: str = "", mode: str = "dir", filetypes=None):
+        """Open a modal dialog letting the user manually enter a path or browse."""
+        dialog = tk.Toplevel(self)
+        dialog.title(title)
+        dialog.configure(bg=COLOR_BG)
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.resizable(True, False)
+        dialog.minsize(500, 155)
+
+        result = {"path": None}
+
+        container = ttk.Frame(dialog, padding=14)
+        container.pack(fill="both", expand=True)
+        container.grid_columnconfigure(0, weight=1)
+
+        ttk.Label(container, text=prompt_text, wraplength=480).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
+        entry = ttk.Entry(container)
+        entry.grid(row=1, column=0, sticky="ew", padx=(0, 8))
+        if initial_value:
+            entry.insert(0, initial_value)
+        entry.select_range(0, tk.END)
+        entry.focus_set()
+
+        def browse_inside_dialog():
+            start_dir = self._normalize_user_path(entry.get()) or self.workspace_dir
+            if os.path.isfile(start_dir):
+                start_dir = os.path.dirname(start_dir)
+            if not os.path.isdir(start_dir):
+                start_dir = self.workspace_dir
+
+            picked = ""
+            if mode == "dir":
+                picked = filedialog.askdirectory(parent=dialog, initialdir=start_dir)
+            elif mode == "open_file":
+                picked = filedialog.askopenfilename(parent=dialog, initialdir=start_dir, filetypes=filetypes or [("All Files", "*.*")])
+            elif mode == "save_file":
+                picked = filedialog.asksaveasfilename(parent=dialog, initialdir=start_dir, filetypes=filetypes or [("All Files", "*.*")])
+
+            if picked:
+                entry.delete(0, tk.END)
+                entry.insert(0, self._normalize_user_path(picked))
+
+        ttk.Button(container, text="Browse...", command=browse_inside_dialog).grid(row=1, column=1, sticky="e")
+
+        btn_row = ttk.Frame(container)
+        btn_row.grid(row=2, column=0, columnspan=2, sticky="e", pady=(14, 0))
+
+        def confirm(event=None):
+            val = self._normalize_user_path(entry.get())
+            if not val:
+                messagebox.showwarning("Empty Path", "Please enter or browse to a valid path.", parent=dialog)
+                return
+            result["path"] = val
+            dialog.destroy()
+
+        def cancel(event=None):
+            dialog.destroy()
+
+        ttk.Button(btn_row, text="Cancel", command=cancel).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text="Confirm", style="Suggested.TButton", command=confirm).pack(side="left")
+
+        dialog.bind("<Return>", confirm)
+        dialog.bind("<Escape>", cancel)
+        self.wait_window(dialog)
+        return result["path"]
 
     def setup_styles(self):
         style = ttk.Style(self)
@@ -272,7 +370,8 @@ class DiscMasterApp(tk.Tk):
         menu_disc = tk.Menu(menubar, tearoff=0, bg=COLOR_SURFACE, fg=COLOR_TEXT, activebackground=COLOR_PRIMARY, activeforeground="#ffffff")
         menubar.add_cascade(label="Disc", menu=menu_disc)
         menu_disc.add_command(label="Scan Optical Drives", accelerator="Ctrl+R", command=self.scan_drives)
-        menu_disc.add_command(label="Open Workspace Folder", accelerator="Ctrl+O", command=self.open_workspace_dir)
+        menu_disc.add_command(label="Set Optical Drive / Disc Path...", command=self.prompt_drive_path)
+        menu_disc.add_command(label="Set Workspace Path...", accelerator="Ctrl+O", command=self.open_workspace_dir)
         menu_disc.add_separator()
         menu_disc.add_command(label="Exit", accelerator="Ctrl+Q", command=self.quit)
 
@@ -451,15 +550,18 @@ class DiscMasterApp(tk.Tk):
         self.tab_rip.grid_columnconfigure(0, weight=1)
 
         # Drives section
-        drives_frame = ttk.LabelFrame(self.tab_rip, text=" Detected Optical Hardware ", padding=12)
+        drives_frame = ttk.LabelFrame(self.tab_rip, text=" Optical Drive or Mounted Disc Path ", padding=12)
         drives_frame.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         drives_frame.grid_columnconfigure(0, weight=1)
 
-        self.drive_select = ttk.Combobox(drives_frame, state="readonly")
+        self.drive_select = ttk.Combobox(drives_frame, state="normal")
         self.drive_select.grid(row=0, column=0, sticky="ew", padx=(0, 10))
 
+        btn_manual_drive = ttk.Button(drives_frame, text="Enter Path...", command=self.prompt_drive_path)
+        btn_manual_drive.grid(row=0, column=1, sticky="e", padx=(0, 6))
+
         btn_refresh = ttk.Button(drives_frame, text="Rescan Drives", command=self.scan_drives)
-        btn_refresh.grid(row=0, column=1, sticky="e")
+        btn_refresh.grid(row=0, column=2, sticky="e")
 
         # Initial drive scan
         self.scan_drives()
@@ -510,17 +612,53 @@ class DiscMasterApp(tk.Tk):
 
     def scan_drives(self):
         drives = engine.detect_optical_drives()
+        self.drive_display_map = {}
         if drives:
-            list_vals = [f"{d['drive_letter']} ({d['name']})" for d in drives]
+            list_vals = []
+            for d in drives:
+                label = f"{d['drive_letter']} ({d['name']})"
+                self.drive_display_map[label] = d['drive_letter']
+                list_vals.append(label)
             self.drive_select['values'] = list_vals
             self.drive_select.current(0)
             self.lbl_drive_chip.config(text=f"💿 Drive: {drives[0]['drive_letter']}")
             self.write_log(f"[INFO] Scanning Optical Drives: Detected {len(drives)} drive(s).\n", is_info=True)
         else:
-            self.drive_select['values'] = ["No physical optical drives detected"]
-            self.drive_select.current(0)
+            self.drive_select['values'] = []
+            self.drive_select.set("No physical optical drives detected (or enter path manually)")
             self.lbl_drive_chip.config(text="⚠️ No Optical Drive")
-            self.write_log("[INFO] Drive detection scanned: No optical drives connected.\n", is_info=True)
+            self.write_log("[INFO] Drive detection scanned: No optical drives connected. You can enter a drive or mounted disc path manually.\n", is_info=True)
+
+    def prompt_drive_path(self):
+        """Prompt user to manually enter or browse to an optical drive or mounted disc folder."""
+        current_val = self._resolve_selected_drive()
+        hint = (
+            "Enter an optical drive letter (e.g., E:), Linux device node (e.g., /dev/sr0), "
+            "or a mounted disc directory containing MPEGAV / VIDEO_TS:"
+        )
+        chosen = self.prompt_for_path(
+            title="Enter Optical Drive or Disc Path",
+            prompt_text=hint,
+            initial_value=current_val,
+            mode="dir"
+        )
+        if chosen:
+            existing_vals = list(self.drive_select['values']) if self.drive_select['values'] else []
+            if chosen not in existing_vals:
+                existing_vals.insert(0, chosen)
+                self.drive_select['values'] = existing_vals
+            self.drive_display_map[chosen] = chosen
+            self.drive_select.set(chosen)
+            self.lbl_drive_chip.config(text=f"💿 Drive: {chosen}")
+            self.write_log(f"[INFO] Manual disc/drive path set: {chosen}\n", is_info=True)
+
+    def _resolve_selected_drive(self) -> str:
+        raw = self.drive_select.get().strip()
+        if not raw or raw.startswith("No physical optical drives"):
+            return ""
+        if raw in self.drive_display_map:
+            return self.drive_display_map[raw]
+        return self._normalize_user_path(raw)
 
     def on_rip_type_change(self):
         if self.rip_type.get() == "CDDA":
@@ -535,13 +673,15 @@ class DiscMasterApp(tk.Tk):
             entry_widget.insert(0, os.path.abspath(folder))
 
     def start_ripping(self):
-        drive_str = self.drive_select.get()
-        if not drive_str or "No physical" in drive_str:
-            messagebox.showwarning("Optical Drive Missing", "Please select or connect a valid optical CD/DVD drive first.")
+        drive_letter = self._resolve_selected_drive()
+        if not drive_letter:
+            messagebox.showwarning("Optical Drive Missing", "Please select, enter, or browse to a valid optical drive or mounted disc path first.")
             return
 
-        drive_letter = drive_str.split(" ")[0].strip()
-        output_dir = self.rip_output_entry.get().strip()
+        output_dir = self._normalize_user_path(self.rip_output_entry.get())
+        if not output_dir:
+            messagebox.showwarning("Missing Destination", "Please specify a destination folder.")
+            return
         rip_type = self.rip_type.get()
 
         if not os.path.exists(output_dir):
@@ -815,8 +955,12 @@ class DiscMasterApp(tk.Tk):
 
     def start_conversion(self):
         mode = self.conv_mode_var.get()
-        src = self.conv_src_entry.get().strip() if mode != "MODE_C" else self.conv_multi_entry.get().strip()
-        dst = self.conv_dst_entry.get().strip()
+        if mode != "MODE_C":
+            src = self._normalize_user_path(self.conv_src_entry.get())
+        else:
+            parts = [self._normalize_user_path(p) for p in self.conv_multi_entry.get().split(";") if p.strip()]
+            src = "; ".join(parts)
+        dst = self._normalize_user_path(self.conv_dst_entry.get())
 
         if not src:
             messagebox.showwarning("Missing Inputs", "Please select source file(s) first.")
@@ -999,6 +1143,8 @@ class DiscMasterApp(tk.Tk):
 
         btn_add = ttk.Button(control_frame, text="➕ Add Videos...", command=self.stitch_add_files)
         btn_add.pack(fill="x", pady=2)
+        btn_add_manual = ttk.Button(control_frame, text="✏️ Enter Path...", command=self.stitch_add_manual_path)
+        btn_add_manual.pack(fill="x", pady=2)
         btn_remove = ttk.Button(control_frame, text="➖ Remove Selected", command=self.stitch_remove_file)
         btn_remove.pack(fill="x", pady=2)
         btn_clear = ttk.Button(control_frame, text="🗑️ Clear List", command=self.stitch_clear_list)
@@ -1045,6 +1191,23 @@ class DiscMasterApp(tk.Tk):
                     self.stitch_files_list.append(p_abs)
                     self.stitch_listbox.insert(tk.END, f"{len(self.stitch_files_list)}. {os.path.basename(p_abs)}")
 
+    def stitch_add_manual_path(self):
+        ftype = [("Video Files", "*.mp4;*.mpg;*.mpeg;*.avi;*.mkv;*.mov"), ("All Files", "*.*")]
+        chosen = self.prompt_for_path(
+            title="Add Video File Path",
+            prompt_text="Enter or browse to a video file path to append to the stitch list:",
+            initial_value=self.workspace_dir,
+            mode="open_file",
+            filetypes=ftype
+        )
+        if chosen:
+            if not os.path.isfile(chosen):
+                messagebox.showerror("File Not Found", f"The file does not exist:\n{chosen}")
+                return
+            if chosen not in self.stitch_files_list:
+                self.stitch_files_list.append(chosen)
+                self.stitch_listbox.insert(tk.END, f"{len(self.stitch_files_list)}. {os.path.basename(chosen)}")
+
     def stitch_remove_file(self):
         sel = self.stitch_listbox.curselection()
         if sel:
@@ -1083,7 +1246,7 @@ class DiscMasterApp(tk.Tk):
             messagebox.showwarning("Incomplete List", "Stitch operation requires at least 2 files.")
             return
 
-        out_path = self.stitch_out_entry.get().strip()
+        out_path = self._normalize_user_path(self.stitch_out_entry.get())
         if not out_path:
             messagebox.showwarning("Missing Output", "Please choose target output file path.")
             return
@@ -1225,8 +1388,8 @@ class DiscMasterApp(tk.Tk):
             self.audio_dst_entry.insert(0, os.path.abspath(path))
 
     def start_audio_extract(self):
-        src = self.audio_src_entry.get().strip()
-        dst = self.audio_dst_entry.get().strip()
+        src = self._normalize_user_path(self.audio_src_entry.get())
+        dst = self._normalize_user_path(self.audio_dst_entry.get())
         
         if not src:
             messagebox.showwarning("Missing Inputs", "Please select source file or folder first.")
@@ -1322,11 +1485,15 @@ class DiscMasterApp(tk.Tk):
         pick_frame.grid_columnconfigure(0, weight=1)
 
         self.browser_dir_entry = ttk.Entry(pick_frame)
-        self.browser_dir_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self.browser_dir_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.browser_dir_entry.insert(0, self.workspace_dir)
+        self.browser_dir_entry.bind("<Return>", lambda e: self.refresh_browser_list())
+
+        btn_go = ttk.Button(pick_frame, text="Go", command=self.refresh_browser_list, padding=[8, 2])
+        btn_go.grid(row=0, column=1, sticky="e", padx=(0, 6))
 
         btn_browse = ttk.Button(pick_frame, text="Browse...", command=self.browser_change_dir)
-        btn_browse.grid(row=0, column=1, sticky="e")
+        btn_browse.grid(row=0, column=2, sticky="e")
 
         self.browser_listbox = tk.Listbox(files_frame, bg=COLOR_SURFACE, fg=COLOR_TEXT, 
                                           selectbackground=COLOR_LIST_SEL, selectforeground="#ffffff", 
@@ -1369,9 +1536,9 @@ class DiscMasterApp(tk.Tk):
             self.refresh_browser_list()
 
     def refresh_browser_list(self):
-        path = self.browser_dir_entry.get().strip()
+        path = self._normalize_user_path(self.browser_dir_entry.get())
         self.browser_listbox.delete(0, tk.END)
-        if not os.path.exists(path):
+        if not path or not os.path.exists(path):
             return
 
         try:
@@ -1392,7 +1559,7 @@ class DiscMasterApp(tk.Tk):
             return
         
         raw_item = self.browser_listbox.get(sel[0])
-        current_dir = self.browser_dir_entry.get().strip()
+        current_dir = self._normalize_user_path(self.browser_dir_entry.get())
         
         if raw_item.startswith("📁 "):
             dir_name = raw_item[3:].strip()
@@ -1477,7 +1644,7 @@ class DiscMasterApp(tk.Tk):
             return
         
         raw_item = self.browser_listbox.get(sel[0])
-        current_dir = self.browser_dir_entry.get().strip()
+        current_dir = self._normalize_user_path(self.browser_dir_entry.get())
         
         if raw_item.startswith("📁 "):
             dir_name = raw_item[3:].strip()
@@ -1612,9 +1779,20 @@ class DiscMasterApp(tk.Tk):
 
 
     def open_workspace_dir(self):
-        folder = filedialog.askdirectory(initialdir=self.workspace_dir)
+        folder = self.prompt_for_path(
+            title="Set Workspace Folder",
+            prompt_text="Enter a default workspace folder path (or click Browse to pick one):",
+            initial_value=self.workspace_dir,
+            mode="dir"
+        )
         if folder:
-            self.workspace_dir = os.path.abspath(folder)
+            if not os.path.exists(folder):
+                try:
+                    os.makedirs(folder, exist_ok=True)
+                except Exception as e:
+                    messagebox.showerror("Invalid Folder", f"Could not access or create folder:\n{e}")
+                    return
+            self.workspace_dir = folder
             self.rip_output_entry.delete(0, tk.END)
             self.rip_output_entry.insert(0, self.workspace_dir)
             self.conv_dst_entry.delete(0, tk.END)
@@ -1645,7 +1823,7 @@ class DiscMasterApp(tk.Tk):
         msg = (
             "DiscMaster v2.0\n"
             "Optical Copy, Recovery & Processing Studio\n\n"
-            "A native GTK/GNOME-styled preservation suite to rip, restore, "
+            "A Brasero/Adwaita-inspired Tkinter preservation suite to rip, restore, "
             "transcode, stitch, and inspect legacy optical media (VCD, DVD, Audio CD, BIN/CUE).\n\n"
             "Engine: discmaster_engine (Low-level CD-ROM XA Demuxer + FFmpeg)\n"
             "License: Apache License 2.0\n"

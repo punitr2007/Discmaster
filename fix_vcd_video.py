@@ -34,10 +34,10 @@ Usage
     (the last argument ending in .mp4/.mkv is treated as output)
     Example:
       python3 fix_vcd_video.py \\
-        Bhajans/Ravindra/santmat_stream02.mpg \\
-        Bhajans/Ravindra/santmat_stream03.mpg \\
-        Bhajans/Ravindra/santmat_stream04.mpg \\
-        santmat_fixed.mp4
+        clips/track_02.mpg \\
+        clips/track_03.mpg \\
+        clips/track_04.mpg \\
+        output_fixed.mp4
 
   # Explicit mode override:
   python3 fix_vcd_video.py INPUT OUTPUT --mode xa    # force Mode A

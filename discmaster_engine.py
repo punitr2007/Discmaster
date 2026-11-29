@@ -888,18 +888,17 @@ def rip_audio_cd(drive_path: str, output_dir: str, format_type: str = "mp3", log
                     enc_cmd = [ffmpeg, "-y", "-i", tmp_wav, final_out]
 
                 res_enc = subprocess.run(enc_cmd, capture_output=True, text=True)
-                if os.path.exists(tmp_wav):
-                    try:
-                        os.remove(tmp_wav)
-                    except Exception:
-                        pass
-
                 if res_enc.returncode != 0:
                     if logger:
                         logger(f"[WARNING] Transcoding failed for Track {track_num:02d}. Retaining WAV format.")
                     final_out = os.path.join(output_dir, f"Track_{track_num:02d}.wav")
                     import shutil
                     shutil.move(tmp_wav, final_out)
+                elif os.path.exists(tmp_wav):
+                    try:
+                        os.remove(tmp_wav)
+                    except Exception:
+                        pass
 
             ripped_count += 1
             if logger:

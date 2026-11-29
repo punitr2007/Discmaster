@@ -31,7 +31,7 @@ jobs:
       - name: Create GitHub Release and Upload AppImage
         uses: softprops/action-gh-release@v2
         with:
-          name: "DiscMaster ${{ github.ref_name }} — Classic GTK Studio & Recovery Suite"
+          name: "DiscMaster ${{ github.ref_name }} — Optical Studio & Recovery Suite"
           tag_name: ${{ github.ref_name }}
           files: dist/DiscMaster-x86_64.AppImage
           draft: false
@@ -39,7 +39,7 @@ jobs:
           body: |
             ## 💿 DiscMaster ${{ github.ref_name }} Release Notes
 
-            ### 🎨 Major UI & Aesthetic Overhaul (Classic GTK / Brasero Theme)
+            ### 🎨 Major UI & Aesthetic Overhaul (Brasero / Adwaita-Inspired Theme)
             - **Adwaita Desktop Palette**: Modernized the visual experience with clean neutral desktop tones (`#f5f6f7` window background, `#ffffff` content surfaces, dark charcoal `#2e3436` typography, and `#3584e4` GNOME Blue accents).
             - **Desktop Menu Bar**: Added native desktop menus (*Disc*, *Tools*, *View*, *Help*) with full keyboard shortcut bindings (`Ctrl+R`, `Ctrl+O`, `Ctrl+L`, `Ctrl+1..5`, `Ctrl+Q`).
             - **Header Bar & Status Display**: Added an optical drive hardware indicator chip, quick rescan trigger, and status bar.

@@ -6,12 +6,12 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-3584e4.svg?style=flat-square&logo=linux&logoColor=white)](https://github.com/punitr2007/Discmaster)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-26a269.svg?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![UI Style](https://img.shields.io/badge/Interface-Classic%20GTK%20%2F%20Brasero-e5a50a.svg?style=flat-square&logo=gnome&logoColor=white)](https://github.com/punitr2007/Discmaster)
+[![UI Style](https://img.shields.io/badge/Interface-Brasero%20%2F%20Adwaita%20Tkinter-e5a50a.svg?style=flat-square&logo=gnome&logoColor=white)](https://github.com/punitr2007/Discmaster)
 [![Engine](https://img.shields.io/badge/Engine-Low--Level%20XA%20%2B%20FFmpeg-c01c28.svg?style=flat-square&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
 [![Package](https://img.shields.io/badge/Packaging-Portable%20AppImage-f6f8fa.svg?style=flat-square)](dist/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 
-**A native, classic GTK/Brasero-inspired desktop studio designed to rip, recover, transcode, stitch, and inspect legacy optical media (VCD, DVD, Audio CD, BIN/CUE, and raw CD-ROM XA dumps).**
+**A cross-platform, Brasero/Adwaita-inspired Tkinter desktop studio designed to rip, recover, transcode, stitch, and inspect legacy optical media (VCD, DVD, Audio CD, BIN/CUE, and raw CD-ROM XA dumps).**
 
 [Features](#-features-at-a-glance) • [Why DiscMaster?](#-the-optical-preservation-challenge) • [Architecture](#-technical-architecture) • [Getting Started](#-getting-started) • [AppImage](#-portable-linux-appimage)
 
@@ -62,9 +62,9 @@ Optical media (CDs, VCDs, DVDs) produced in the 1990s and 2000s are rapidly degr
 
 ---
 
-## 🎨 Clean GTK / Brasero Desktop Aesthetics
+## 🎨 Clean Brasero / Adwaita Desktop Aesthetics
 
-DiscMaster features a classic GTK / Adwaita interface reminiscent of classic GNOME disc burning tools like **Brasero** and **Sound Juicer**:
+DiscMaster features a clean Tkinter desktop interface inspired by classic GNOME disc tools like **Brasero** and **Sound Juicer**:
 - **Neutral Adwaita Palette**: High readability with dark charcoal typography on neutral desktop tones.
 - **Full Desktop Menu Bar**: Quick access to operations, hardware refresh, and dependency diagnostics.
 - **Structured Group Frames**: Clean layout with clear visual hierarchy and primary action buttons.
@@ -155,10 +155,16 @@ python discmaster.py
 
 ## 🖥️ Desktop Integration (Linux)
 
-To integrate DiscMaster into your Linux application launcher (GNOME, KDE Plasma, XFCE, etc.):
+To install a portable desktop launcher into your Linux application menu (GNOME, KDE Plasma, XFCE, etc.) pointing to your local clone:
 
 ```bash
-cp discmaster.desktop ~/.local/share/applications/
+chmod +x install_desktop.sh
+./install_desktop.sh
+```
+
+Or pass custom executable/icon paths (for example, when using the AppImage):
+```bash
+./install_desktop.sh /path/to/DiscMaster-x86_64.AppImage /path/to/discmaster.png
 ```
 
 ---
