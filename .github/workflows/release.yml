@@ -26,12 +26,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install tools
+      - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
+
+      - name: Download FFmpeg
+        run: |
           mkdir -p target/ffmpeg
-          packaging/fetch_ffmpeg.sh ${{ matrix.ffmpeg }} target/ffmpeg
+          packaging/fetch_ffmpeg.sh ${{ matrix.ffmpeg }} target/ffmpeg 2>&1 | tee target/fetch.log ||
+            { echo "::error::$(tail -n 4 target/fetch.log | tr '\n' ' ')"; exit 1; }
           (cd target/ffmpeg && if command -v cygpath >/dev/null; then cygpath -w "$PWD"; else pwd; fi) >> "$GITHUB_PATH"
 
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

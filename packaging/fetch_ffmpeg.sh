@@ -17,7 +17,14 @@ curl -fsSL --retry 3 -o "$tmp/$file" "$base/$file"
 curl -fsSL --retry 3 -o "$tmp/sums" "$base/checksums.sha256"
 (cd "$tmp" && grep -F " $file" sums | tr -d '\r' | sha256sum -c -)
 
-if [ "$ext" = zip ]; then unzip -q "$tmp/$file" -d "$tmp"; else tar -xJf "$tmp/$file" -C "$tmp"; fi
+if [ "$ext" = tar.xz ]; then
+  tar -xJf "$tmp/$file" -C "$tmp"
+elif command -v unzip >/dev/null; then
+  unzip -q "$tmp/$file" -d "$tmp"
+else
+  # Git Bash may lack unzip, and its own tar cannot read zip files; the one in Windows can.
+  "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$tmp/$file")" -C "$(cygpath -w "$tmp")"
+fi
 mkdir -p "$dest/THIRD_PARTY"
 cp "$tmp"/ffmpeg-*/bin/ffmpeg$exe "$tmp"/ffmpeg-*/bin/ffprobe$exe "$dest/"
 cp "$tmp"/ffmpeg-*/LICENSE.txt "$dest/THIRD_PARTY/FFmpeg-GPL-3.0.txt"
