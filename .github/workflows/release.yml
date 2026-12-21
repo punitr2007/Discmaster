@@ -40,6 +40,13 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
 
+      - name: Check that the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo pkgid -p discmaster | sed 's/.*[#@]//')
+          # v3.0.0-rc.1 is a test release of 3.0.0.
+          [ "${GITHUB_REF_NAME%%-*}" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+
       # Releases are always built from scratch.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag'
@@ -99,4 +106,6 @@ jobs:
             DiscMaster-x86_64.AppImage
             DiscMaster-windows-x64.zip
             DiscMaster-windows-x64-setup.exe
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
