@@ -8,7 +8,7 @@ Rip and recover Video CDs, DVDs and Audio CDs on Windows and Linux. Everything i
 
 Download from [Releases](https://github.com/punitr2007/Discmaster/releases):
 
-- **Windows:** unzip `DiscMaster-windows-x64.zip` and open `discmaster-gui.exe`.
+- **Windows:** run `DiscMaster-windows-x64-setup.exe`. It needs no internet or administrator rights. Or unzip `DiscMaster-windows-x64.zip` and open `discmaster-gui.exe`.
 - **Linux:** make `DiscMaster-x86_64.AppImage` executable and open it.
 
   ```bash
@@ -38,7 +38,7 @@ If a track cannot be read, DiscMaster skips it, saves the rest and tells you.
 ### Limits
 
 - Copy-protected (CSS) DVDs are detected but cannot be ripped.
-- On Windows, Audio CDs are read without the error correction that Linux gets from cdparanoia. Unreadable parts become silence and are listed in the log.
+- On Windows, if a drive does not work with cd-paranoia, Audio CDs are read without error correction. Unreadable parts become silence and are listed in the log.
 - DiscMaster does not burn discs.
 - On Linux with Wayland, use **Open file** instead of drag and drop.
 
@@ -64,7 +64,7 @@ Existing output files are overwritten, but never the input. Ctrl+C stops cleanly
 
 ## Build from source
 
-Needs a current stable Rust. To run it you also need `ffmpeg` and `ffprobe`, plus `cdparanoia` on Linux.
+Needs a current stable Rust. To run it you also need `ffmpeg` and `ffprobe`, plus `cdparanoia` for Audio CDs (optional on Windows).
 
 ```bash
 cargo run -p discmaster-gui
@@ -76,16 +76,40 @@ On Windows, install [Rust](https://rustup.rs) (it offers the Visual Studio C++ t
 ```bash
 cargo build --release
 packaging/fetch_ffmpeg.sh win64 target/release   # puts ffmpeg next to the program
+packaging/fetch_paranoia.sh target/release       # the same for cd-paranoia
 target/release/discmaster-gui.exe
 ```
+
+### Testing without a drive
+
+`cargo test` uses a fake drive with fake discs, including scratched and removed ones. To try the app by hand with one:
+
+```bash
+cargo run -p discmaster-core --features fake-drive --example fake-disc -- vcd target/fake-vcd   # or audio, dvd
+DISCMASTER_FAKE_DRIVE=target/fake-vcd cargo run -p discmaster-gui --features fake-drive
+```
+
+To fake damage, add a `faults` file to that folder with lines such as `bad 60`, `flaky 60 2` or `removed-at 500` (sector numbers).
+Your own disc image works too: put it in a folder as `disc.cue` and `disc.bin`. Release builds do not contain the fake drive.
+
+The fake drive follows the documented behaviour of Linux and Windows, so still test on a real drive before a release.
 
 | Folder | Contents |
 |---|---|
 | `core/` | Disc formats, ffmpeg runner, drives, ripping |
 | `cli/` | The `discmaster` command |
 | `gui/` | The desktop app |
-| `packaging/` | AppImage build, FFmpeg download, third-party licences |
+| `packaging/` | AppImage and Windows installer builds, FFmpeg and cd-paranoia downloads, third-party licences |
 | `legacy/` | The original Python version |
+
+To build the Windows installer and zip, put both tools in one folder, then run the build in Git Bash (needs [Inno Setup](https://jrsoftware.org/isinfo.php)):
+
+```bash
+packaging/fetch_ffmpeg.sh win64 target/ffmpeg && packaging/fetch_paranoia.sh target/ffmpeg
+packaging/build_windows.sh target/ffmpeg
+```
+
+The installer writes `install.log` to the program folder. If it fails, look for `Setup Log*.txt` in `%TEMP%`.
 
 To build the AppImage: `packaging/fetch_ffmpeg.sh linux64 target/ffmpeg && packaging/build_appimage.sh target/ffmpeg`
 (needs `cdparanoia` and [appimagetool](https://github.com/AppImage/appimagetool)).

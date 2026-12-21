@@ -35,7 +35,9 @@ pub fn rip_track(device: &str, t: &CdTrack, wav: &Path, job: &Job) -> Result<()>
     let mut child = ChildGuard(
         command(&cdp)
             .args(["-q", "-d", device, "-w", &t.number.to_string()])
-            .arg(wav)
+            // On Windows cd-paranoia cannot open non-English paths, so it runs inside the folder.
+            .arg(wav.file_name().unwrap_or_default())
+            .current_dir(wav.parent().unwrap_or(wav))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -62,7 +64,7 @@ pub fn rip_track(device: &str, t: &CdTrack, wav: &Path, job: &Job) -> Result<()>
         std::thread::sleep(Duration::from_millis(250));
     };
     if !status.success() {
-        return Err(Error::ToolFailed { tool: "cdparanoia".into(), stderr_tail: err_thread.join().unwrap_or_default() });
+        return Err(Error::ToolFailed { tool: Tool::Cdparanoia.name().into(), stderr_tail: err_thread.join().unwrap_or_default() });
     }
     job.percent(100.0, None);
     Ok(())
@@ -70,6 +72,28 @@ pub fn rip_track(device: &str, t: &CdTrack, wav: &Path, job: &Job) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+    /// cd-paranoia also reads disc images, so the real program can be tested without a drive.
+    #[cfg(windows)]
+    #[test]
+    fn rips_a_virtual_audio_cd_exactly() {
+        use super::*;
+        if Tool::Cdparanoia.find().is_none() {
+            assert!(std::env::var_os("CI").is_none(), "CI must test cd-paranoia");
+            return;
+        }
+        let d = crate::fake_drive::temp_dir("paranoia");
+        let tracks = [5u8, 9].map(|n| (0..2352 * 400u32).map(|i| (i * 31 / 7) as u8 ^ n).collect::<Vec<u8>>());
+        crate::fake_drive::audio_cd(&d, &tracks).unwrap();
+        let out = d.join("शादी");
+        std::fs::create_dir(&out).unwrap();
+        let (job, _rx) = crate::job::test_job();
+        let (wav, t) = (out.join(".Track_02.part.wav"), CdTrack { number: 2, start_lba: 400, sectors: 400 });
+        // The image reader only knows `/`; real drives are just `D:`.
+        rip_track(&d.join("disc.cue").to_str().unwrap().replace('\\', "/"), &t, &wav, &job).unwrap();
+        assert!(std::fs::read(&wav).unwrap()[44..] == tracks[1][..], "the copy differs from the disc");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn parses_cdparanoia_toc() {
         let q = "cdparanoia III release 10.2 (September 11, 2008)\n\n\

@@ -1,16 +1,15 @@
 //! End-to-end flows against the real ffmpeg. Skipped when ffmpeg/ffprobe are not installed.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use discmaster_core::convert::{self, AudioFormat, VideoPreset};
+use discmaster_core::fake_drive as fake;
 use discmaster_core::ffmpeg::{self, Tool};
 use discmaster_core::rip::{self, DiscKind};
-use discmaster_core::sector::{CD_SYNC, SECTOR_SIZE, XA_PAYLOAD};
-use discmaster_core::{Error, Job};
+use discmaster_core::{Error, Job, ProgressEvent};
 
 fn have_tools() -> bool {
     Tool::Ffmpeg.find().is_some() && Tool::Ffprobe.find().is_some()
@@ -24,25 +23,12 @@ fn job() -> (Job, Arc<AtomicBool>) {
 }
 
 fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("dm-ff-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    fake::temp_dir(&format!("ff-{name}"))
 }
 
 /// NTSC Video CD-style MPEG-1 program stream (2324-byte packs).
 fn make_vcd_mpg(path: &Path, secs: u32) {
-    let ok = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("testsrc=duration={secs}:size=352x240:rate=30000/1001"))
-        .args(["-f", "lavfi", "-i"])
-        .arg(format!("sine=duration={secs}:sample_rate=44100"))
-        .args(["-target", "ntsc-vcd"])
-        .arg(path)
-        .status()
-        .unwrap()
-        .success();
-    assert!(ok, "could not create test clip");
+    std::fs::write(path, fake::clip("ntsc-vcd", secs).unwrap()).unwrap();
 }
 
 fn dims(path: &Path) -> (u64, u64) {
@@ -87,6 +73,45 @@ fn stitch_copy_joins_in_order() {
     assert!(!out.with_extension("concat.txt").exists(), "concat list must be cleaned up");
 }
 
+/// The missing clip stands in for a disc that cannot be read any further: ffmpeg reports success for both.
+#[test]
+fn a_result_that_is_cut_short_is_kept_with_a_warning() {
+    if !have_tools() {
+        return;
+    }
+    let d = dir("short");
+    let a = d.join("a.mpg");
+    make_vcd_mpg(&a, 2);
+    let out = d.join("joined.mpg");
+    let (tx, rx) = mpsc::channel();
+    let j = Job::new(tx, Arc::default());
+    let warnings = || rx.try_iter().filter(|e| matches!(e, ProgressEvent::Log { line } if line.contains("[WARNING] The source could not be read"))).count();
+    convert::stitch(&[a.clone(), d.join("missing.mpg")], &out, false, &j).unwrap();
+    assert!(out.exists());
+    assert_eq!(warnings(), 1);
+    convert::stitch(&[a.clone(), a], &out, false, &j).unwrap();
+    assert_eq!(warnings(), 0, "a complete result has no warning");
+}
+
+/// A scratch can change the picture size in one MPEG header. That must not shorten the video.
+#[test]
+fn a_damaged_picture_size_keeps_sound_and_picture_together() {
+    if !have_tools() {
+        return;
+    }
+    let d = dir("size");
+    let mut mpeg = fake::clip("ntsc-vcd", 6).unwrap();
+    let headers: Vec<usize> = (0..mpeg.len() - 7).filter(|&i| mpeg[i..i + 7] == [0, 0, 1, 0xB3, 0x16, 0, 0xF0]).collect();
+    mpeg[headers[headers.len() / 2] + 4] = 0x15; // 352 becomes 336
+    let (src, out) = (d.join("in.mpg"), d.join("out.mp4"));
+    std::fs::write(&src, mpeg).unwrap();
+    convert::fix_video(&src, &out, VideoPreset::Mp4, &job().0).unwrap();
+    let p = ffmpeg::probe(&out).unwrap();
+    let secs: Vec<f64> = p["streams"].as_array().unwrap().iter().map(|s| s["duration"].as_str().unwrap().parse().unwrap()).collect();
+    assert!((secs[0] - secs[1]).abs() < 0.5, "video and audio last {secs:?} s");
+    assert_eq!(dims(&out), (352, 240));
+}
+
 #[test]
 fn xa_image_to_mp4() {
     if !have_tools() {
@@ -95,22 +120,8 @@ fn xa_image_to_mp4() {
     let d = dir("xa");
     let mpg = d.join("v.mpg");
     make_vcd_mpg(&mpg, 2);
-    // Wrap each 2324-byte pack into a raw Mode 2 Form 2 sector, as a VCD BIN dump stores it.
-    let data = std::fs::read(&mpg).unwrap();
-    let mut img = Vec::new();
-    for chunk in data.chunks(XA_PAYLOAD) {
-        let mut s = vec![0u8; SECTOR_SIZE];
-        s[..12].copy_from_slice(&CD_SYNC);
-        s[15] = 2;
-        s[18] = 0x64;
-        s[22] = 0x64;
-        s[24..24 + chunk.len()].copy_from_slice(chunk);
-        img.extend(s);
-    }
-    // The same track as Windows copies it from the disc: a 44-byte RIFF/CDXA header, then the sectors.
-    let mut riff = b"RIFF\0\0\0\0CDXAfmt \x10\0\0\0".to_vec();
-    riff.resize(44, 0);
-    riff.extend(&img);
+    let img = fake::xa_sectors(&std::fs::read(&mpg).unwrap());
+    let riff = fake::windows_dat(&img);
     std::fs::create_dir_all(d.join("disc/MPEGAV")).unwrap();
     std::fs::write(d.join("disc/MPEGAV/AVSEQ01.DAT"), riff).unwrap();
     let bin = d.join("track.bin");

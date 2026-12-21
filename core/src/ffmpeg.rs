@@ -26,6 +26,7 @@ impl Tool {
         match self {
             Tool::Ffmpeg => "ffmpeg",
             Tool::Ffprobe => "ffprobe",
+            Tool::Cdparanoia if cfg!(windows) => "cd-paranoia", // the libcdio port
             Tool::Cdparanoia => "cdparanoia",
         }
     }
@@ -52,7 +53,7 @@ impl Tool {
     /// Exact install hint for the first-run check.
     pub fn install_hint(self) -> &'static str {
         match (self, cfg!(windows)) {
-            (Tool::Cdparanoia, true) => "Not needed on Windows (Audio CDs are read natively).",
+            (Tool::Cdparanoia, true) => "Optional: corrects read errors on Audio CDs. Place cd-paranoia.exe and its DLLs next to DiscMaster.",
             (_, true) => "Place ffmpeg.exe and ffprobe.exe next to DiscMaster, or run: winget install Gyan.FFmpeg",
             (Tool::Cdparanoia, false) => "sudo apt install cdparanoia  |  sudo pacman -S cdparanoia  |  sudo dnf install cdparanoia",
             (_, false) => "sudo apt install ffmpeg  |  sudo pacman -S ffmpeg  |  sudo dnf install ffmpeg",
@@ -88,6 +89,11 @@ fn parse_out_time(line: &str) -> Option<f64> {
     let us: i64 = line.strip_prefix("out_time_us=")?.trim().parse().ok()?;
     #[allow(clippy::cast_precision_loss)] // microseconds of media time
     (us >= 0).then(|| us as f64 / 1e6)
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // media time, never negative
+fn min_sec(secs: f64) -> String {
+    format!("{}:{:02}", secs as u64 / 60, secs as u64 % 60)
 }
 
 /// Shell-style rendering of a command line, for the log and "copy ffmpeg command".
@@ -137,13 +143,15 @@ pub fn run(opts: Run<'_>, job: &Job) -> Result<()> {
     let stderr = child.0.stderr.take().expect("piped");
     let tail_thread = std::thread::spawn(move || {
         let mut tail = VecDeque::with_capacity(50);
+        let mut cut_short = false;
         for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+            cut_short |= line.contains("Error during demuxing");
             if tail.len() == 50 {
                 tail.pop_front();
             }
             tail.push_back(line);
         }
-        tail
+        (tail, cut_short)
     });
 
     // Read progress on a thread so cancel is noticed even while ffmpeg is silent (slow disc reads).
@@ -158,12 +166,16 @@ pub fn run(opts: Run<'_>, job: &Job) -> Result<()> {
     });
 
     let t0 = Instant::now();
+    let mut reached = 0.0;
     loop {
         job.check()?; // ChildGuard kills ffmpeg, Cleanup removes partial output
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => {
-                if let (Some(t), Some(d)) = (parse_out_time(&line), opts.duration.filter(|d| *d > 0.0)) {
-                    job.percent_since(t / d * 100.0, t0);
+                if let Some(t) = parse_out_time(&line) {
+                    reached = t;
+                    if let Some(d) = opts.duration.filter(|d| *d > 0.0) {
+                        job.percent_since(t / d * 100.0, t0);
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -172,10 +184,15 @@ pub fn run(opts: Run<'_>, job: &Job) -> Result<()> {
     }
 
     let status = child.0.wait().at(&ffmpeg)?;
-    let tail = tail_thread.join().unwrap_or_default();
+    let (tail, cut_short) = tail_thread.join().unwrap_or_default();
     if !status.success() {
         let tail: Vec<_> = tail.into_iter().collect();
         return Err(Error::ToolFailed { tool: "ffmpeg".into(), stderr_tail: tail.join("\n") });
+    }
+    // ffmpeg calls it a success when the disc or file becomes unreadable half way.
+    if cut_short {
+        let of = opts.duration.map(|d| format!(" of about {}", min_sec(d))).unwrap_or_default();
+        job.log(format!("[WARNING] The source could not be read to the end. The result stops at {}{of}.", min_sec(reached)));
     }
     job.percent(100.0, None);
     cleanup.keep();
@@ -205,17 +222,19 @@ pub fn duration(path: &Path) -> Option<f64> {
     probe(path).ok()?["format"]["duration"].as_str()?.parse().ok()
 }
 
+fn video_stream(path: &Path) -> Option<serde_json::Value> {
+    probe(path).ok()?["streams"].as_array()?.iter().find(|s| s["codec_type"] == "video").cloned()
+}
+
 /// Bit rate of the first video stream, in bits/s.
 pub fn video_bitrate(path: &Path) -> Option<u64> {
-    let p = probe(path).ok()?;
-    p["streams"]
-        .as_array()?
-        .iter()
-        .find(|s| s["codec_type"] == "video")?["bit_rate"]
-        .as_str()?
-        .parse()
-        .ok()
-        .filter(|b| *b > 0)
+    video_stream(path)?["bit_rate"].as_str()?.parse().ok().filter(|b| *b > 0)
+}
+
+/// Width and height if the video is MPEG-1 or MPEG-2.
+pub(crate) fn mpeg_size(path: &Path) -> Option<(u64, u64)> {
+    let v = video_stream(path)?;
+    matches!(v["codec_name"].as_str()?, "mpeg1video" | "mpeg2video").then_some((v["width"].as_u64()?, v["height"].as_u64()?))
 }
 
 /// One `file '…'` line for the concat demuxer. Backslash is an escape there, so use `/`.

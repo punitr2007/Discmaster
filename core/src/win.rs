@@ -43,14 +43,13 @@ impl Device {
         if h == INVALID_HANDLE { Err(io::Error::last_os_error()) } else { Ok(Self(h)) }
     }
 
-    /// Synchronous DeviceIoControl; `input` must be a `#[repr(C)]` struct. Returns bytes written to `out`.
-    pub fn ioctl<I>(&self, code: u32, input: Option<&I>, out: &mut [u8]) -> io::Result<usize> {
-        let (ip, isz) = input.map_or((null(), 0), |i| (std::ptr::from_ref(i).cast::<c_void>(), size_of::<I>()));
+    /// Synchronous DeviceIoControl. Returns the number of bytes written to `out`.
+    pub fn ioctl(&self, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
         let mut ret = 0u32;
         // SAFETY: both buffers are live and correctly sized for the whole (non-overlapped) call.
         let ok = unsafe {
             DeviceIoControl(
-                self.0, code, ip, u32::try_from(isz).unwrap_or(0),
+                self.0, code, input.as_ptr().cast(), u32::try_from(input.len()).unwrap_or(0),
                 out.as_mut_ptr().cast(), u32::try_from(out.len()).unwrap_or(u32::MAX), &raw mut ret, null_mut(),
             )
         };

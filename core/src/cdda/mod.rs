@@ -1,21 +1,19 @@
-//! Audio CD (CD-DA) ripping. Linux: bundled `cdparanoia`. Windows: native raw reads (best effort).
+//! Audio CD (CD-DA) ripping with cdparanoia (`cd-paranoia` on Windows). Windows can also read
+//! the drive directly, without error correction, when cd-paranoia is missing or fails.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use crate::convert::AudioFormat;
 use crate::error::IoAt;
-use crate::ffmpeg::{self, Run};
+use crate::ffmpeg::{self, Run, Tool};
 use crate::job::{Cleanup, Job};
 use crate::{Error, Result};
 
-#[cfg(not(windows))]
-mod linux;
-#[cfg(not(windows))]
-use linux as sys;
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-use windows as sys;
+#[cfg_attr(windows, allow(dead_code))] // Windows reads the table of contents itself
+mod paranoia;
+#[cfg(any(windows, feature = "fake-drive"))]
+pub(crate) mod windows;
 
 pub const SECTOR_BYTES: u64 = 2352;
 
@@ -28,15 +26,52 @@ pub struct CdTrack {
 
 /// Audio tracks on the disc in `device` (`/dev/sr0`, or `D:` on Windows).
 pub fn read_toc(device: &str) -> Result<Vec<CdTrack>> {
-    sys::read_toc(device)
+    // cdparanoia cannot open a fake drive, so fake Audio CDs always test the Windows reader.
+    #[cfg(feature = "fake-drive")]
+    if crate::fake_drive::is_fake(device) {
+        return windows::read_toc(device);
+    }
+    #[cfg(windows)]
+    return windows::read_toc(device);
+    #[cfg(not(windows))]
+    paranoia::read_toc(device)
+}
+
+fn rip_track(device: &str, t: &CdTrack, wav: &Path, job: &Job) -> Result<()> {
+    #[cfg(feature = "fake-drive")]
+    if crate::fake_drive::is_fake(device) {
+        return windows::rip_track(device, t, wav, job);
+    }
+    #[cfg(windows)]
+    if Tool::Cdparanoia.find().is_none() {
+        return windows::rip_track(device, t, wav, job);
+    }
+    let ripped = paranoia::rip_track(device, t, wav, job);
+    #[cfg(windows)]
+    let ripped = or_read_directly(ripped, job, || windows::rip_track(device, t, wav, job));
+    ripped
+}
+
+/// Not every Windows drive accepts cd-paranoia's commands; an uncorrected copy beats none.
+#[cfg(windows)]
+fn or_read_directly(ripped: Result<()>, job: &Job, direct: impl FnOnce() -> Result<()>) -> Result<()> {
+    match ripped {
+        Err(e @ Error::ToolFailed { .. }) => {
+            job.log(format!("[WARNING] Reading this track without error correction, because {e}"));
+            direct()
+        }
+        other => other,
+    }
 }
 
 /// Shown next to the Audio CD option so users know what quality to expect.
-pub const METHOD_NOTE: &str = if cfg!(windows) {
-    "best-effort read, no paranoia error correction"
-} else {
-    "cdparanoia, with jitter and scratch correction"
-};
+pub static METHOD_NOTE: LazyLock<&str> = LazyLock::new(|| {
+    if cfg!(windows) && Tool::Cdparanoia.find().is_none() {
+        "best-effort read, no paranoia error correction"
+    } else {
+        "cdparanoia, with jitter and scratch correction"
+    }
+});
 
 /// Rip every audio track to `Track_NN.<ext>` in `out_dir`.
 pub fn rip(device: &str, out_dir: &Path, fmt: AudioFormat, job: &Job) -> Result<Vec<PathBuf>> {
@@ -44,7 +79,7 @@ pub fn rip(device: &str, out_dir: &Path, fmt: AudioFormat, job: &Job) -> Result<
     if tracks.is_empty() {
         return Err(Error::Parse("No audio tracks found. Is this an Audio CD?".into()));
     }
-    job.log(format!("{} audio track(s); method: {METHOD_NOTE}", tracks.len()));
+    job.log(format!("{} audio track(s); method: {}", tracks.len(), *METHOD_NOTE));
     std::fs::create_dir_all(out_dir).at(out_dir)?;
 
     job.each(&tracks, |i, t| {
@@ -53,7 +88,7 @@ pub fn rip(device: &str, out_dir: &Path, fmt: AudioFormat, job: &Job) -> Result<
         let wav = if fmt == AudioFormat::Wav { out.clone() } else { out_dir.join(format!(".Track_{:02}.part.wav", t.number)) };
         let mut cleanup = Cleanup::new();
         cleanup.add(&wav);
-        sys::rip_track(device, t, &wav, job)?;
+        rip_track(device, t, &wav, job)?;
         if fmt != AudioFormat::Wav {
             let mut args = vec!["-i".into(), wav.to_string_lossy().into_owned()];
             args.extend(fmt.codec_args());
@@ -88,6 +123,18 @@ fn keep_wav_if_failed(encoded: Result<()>, wav: &Path, number: u32, job: &Job) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_directly_only_when_cd_paranoia_fails() {
+        let (job, rx) = crate::job::test_job();
+        let failed = Error::ToolFailed { tool: "cd-paranoia".into(), stderr_tail: "no".into() };
+        assert!(or_read_directly(Err(failed), &job, || Ok(())).is_ok());
+        assert_eq!(rx.try_iter().count(), 1, "the user is told");
+        let never = || -> Result<()> { panic!("must not read again") };
+        assert!(or_read_directly(Ok(()), &job, never).is_ok());
+        assert!(matches!(or_read_directly(Err(Error::Cancelled), &job, never), Err(Error::Cancelled)));
+    }
 
     #[test]
     fn failed_encoding_keeps_the_ripped_audio() {

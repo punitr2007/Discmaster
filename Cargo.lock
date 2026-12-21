@@ -823,6 +823,7 @@ dependencies = [
 name = "discmaster-core"
 version = "0.2.0"
 dependencies = [
+ "discmaster-core",
  "regex",
  "serde",
  "serde_json",

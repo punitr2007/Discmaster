@@ -1,12 +1,13 @@
 //! File conversions on top of ffmpeg: timestamp repair, XA → video, stitch, audio extraction.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::IoAt;
 use crate::ffmpeg::{self, Run};
 use crate::job::{Cleanup, Job, refuse_overwrite};
+use crate::raw_track::RawTrack;
 use crate::sector::{self, SECTOR_SIZE};
 use crate::{Error, Result};
 
@@ -87,8 +88,16 @@ fn p(path: &Path) -> String {
 /// Resolution is kept as-is (no forced PAL scale, so NTSC 352×240 stays correct).
 pub fn fix_video(input: &Path, output: &Path, preset: VideoPreset, job: &Job) -> Result<()> {
     refuse_overwrite(output, &[input])?;
-    let mut args: Vec<String> = vec!["-fflags".into(), "+genpts+igndts".into(), "-i".into(), p(input)];
-    args.extend(["-vf", "setpts=N/FRAME_RATE/TB", "-af", "asetpts=N/SR/TB", "-sn", "-dn"].map(String::from));
+    let mut args: Vec<String> = vec!["-fflags".into(), "+genpts+igndts".into()];
+    let mut filter = String::from("setpts=N/FRAME_RATE/TB");
+    // A damaged MPEG header can change the picture size. ffmpeg would then restart the filter, count
+    // frames from 0 again and drop them as duplicates, so keep the filter and the size.
+    if let Some((w, h)) = ffmpeg::mpeg_size(input) {
+        args.extend(["-reinit_filter:v", "0"].map(String::from));
+        filter.insert_str(0, &format!("scale={w}:{h},"));
+    }
+    args.extend(["-i".into(), p(input), "-vf".into(), filter]);
+    args.extend(["-af", "asetpts=N/SR/TB", "-sn", "-dn"].map(String::from));
     args.extend(preset.codec_args(input));
     args.push(p(output));
     ffmpeg::run(Run { args, duration: ffmpeg::duration(input), outputs: vec![output.into()], ..Run::default() }, job)
@@ -111,13 +120,23 @@ pub fn xa_to_video(inputs: &[PathBuf], output: &Path, preset: VideoPreset, job: 
     })
 }
 
-/// Append the MPEG stream of a raw image or Windows-copied `.DAT` to `out`.
+/// Append the MPEG stream of a raw image or a `.DAT` on a Windows drive to `out`, without unreadable sectors.
 pub(crate) fn extract_xa(src: &Path, out: &mut impl Write, job: &Job) -> Result<u64> {
     let offset = sector::xa_offset(src).unwrap_or(0);
-    let mut input = BufReader::with_capacity(1 << 20, File::open(src).at(src)?);
-    let len = input.seek(SeekFrom::End(0)).at(src)?;
-    input.seek(SeekFrom::Start(offset)).at(src)?;
-    sector::extract_mpeg(&mut input, out, len.saturating_sub(offset) / SECTOR_SIZE as u64, job)
+    let mut input = File::open(src).at(src)?;
+    let len = input.metadata().at(src)?.len();
+    let sectors = u32::try_from(len.saturating_sub(offset) / SECTOR_SIZE as u64)
+        .map_err(|_| Error::Parse(format!("{} is too large for a disc image.", src.display())))?;
+    let mut track = RawTrack::new(0, sectors, 26, Box::new(move |first, _, buf| {
+        input.seek(SeekFrom::Start(offset + u64::from(first) * SECTOR_SIZE as u64))?;
+        Ok(input.read_exact(buf)?)
+    }));
+    let written = sector::extract_mpeg(&mut track, out, sectors.into(), job)?;
+    if track.bad > 0 {
+        let secs = track.bad.div_ceil(75);
+        job.log(format!("[WARNING] {}: {} unreadable sectors skipped (about {secs} s of video)", src.display(), track.bad));
+    }
+    Ok(written)
 }
 
 /// `fill` writes an MPEG stream to a temp file and returns its sector count; that becomes `output`.
@@ -197,4 +216,41 @@ pub fn extract_audio_batch(dir: &Path, out_dir: &Path, fmt: AudioFormat, job: &J
         extract_audio(f, &out, fmt, job)?;
         Ok(out)
     })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+
+    /// Windows refuses to read a locked part of a file, just like a scratched part of a disc.
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_scratch_costs_only_the_damaged_sectors() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LockFile(file: *mut std::ffi::c_void, low: u32, high: u32, len_low: u32, len_high: u32) -> i32;
+        }
+        let d = crate::fake_drive::temp_dir("scratch-dat");
+        let dat = d.join("AVSEQ01.DAT");
+        let mpeg: Vec<u8> = (0..100u8).flat_map(|n| {
+            let mut pack = vec![n; sector::XA_PAYLOAD];
+            pack[..4].copy_from_slice(&sector::MPEG_PACK);
+            pack
+        }).collect();
+        std::fs::write(&dat, crate::fake_drive::windows_dat(&crate::fake_drive::xa_sectors(&mpeg))).unwrap();
+        let scratch = File::options().read(true).share_mode(7).open(&dat).unwrap();
+        for bad in [30u32, 60] {
+            // SAFETY: the handle is open, and closing it at the end of the test releases the lock.
+            assert_ne!(unsafe { LockFile(scratch.as_raw_handle(), 44 + bad * SECTOR_SIZE as u32 + 100, 0, 1, 0) }, 0);
+        }
+        let (job, rx) = crate::job::test_job();
+        let mut out = Vec::new();
+        assert_eq!(extract_xa(&dat, &mut out, &job).unwrap(), 98);
+        let kept: Vec<u8> = out.chunks(sector::XA_PAYLOAD).map(|p| p[4]).collect();
+        assert_eq!(kept, (0..100).filter(|n| ![30, 60].contains(n)).collect::<Vec<u8>>());
+        assert!(rx.try_iter().any(|e| format!("{e:?}").contains("2 unreadable sectors skipped (about 1 s")));
+        drop(scratch);
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }
