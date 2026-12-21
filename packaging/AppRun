@@ -1,0 +1,5 @@
+#!/bin/sh
+# No arguments: open the window. With arguments: act as the `discmaster` command line.
+here=$(dirname "$(readlink -f "$0")")
+if [ $# -gt 0 ]; then exec "$here/usr/bin/discmaster" "$@"; fi
+exec "$here/usr/bin/discmaster-gui"

@@ -1,0 +1,18 @@
+[package]
+name = "discmaster-gui"
+description = "DiscMaster desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+discmaster-core = { path = "../core" }
+eframe = "0.38.1"
+rfd = "0.18.0"
+serde_json = "1.0.157"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["wgpu"] }

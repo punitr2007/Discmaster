@@ -1,60 +1,81 @@
-name: Release AppImage
+name: Build and release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    runs-on: ubuntu-latest
-
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu available: the AppImage needs at least the glibc it was built with.
+          - { os: ubuntu-22.04, ffmpeg: linux64, artifact: DiscMaster-x86_64.AppImage }
+          - { os: windows-latest, ffmpeg: win64, artifact: DiscMaster-windows-x64.zip }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install System Dependencies
+      - name: Install tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-tk ffmpeg cdparanoia cdrdao libfuse2 squashfs-tools
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          mkdir -p target/ffmpeg
+          packaging/fetch_ffmpeg.sh ${{ matrix.ffmpeg }} target/ffmpeg
+          (cd target/ffmpeg && if command -v cygpath >/dev/null; then cygpath -w "$PWD"; else pwd; fi) >> "$GITHUB_PATH"
 
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
 
-      - name: Build AppImage
+      - name: Package AppImage
+        if: runner.os == 'Linux'
         run: |
-          chmod +x build_appimage.sh
-          ./build_appimage.sh
+          sudo apt-get update && sudo apt-get install -y cdparanoia
+          curl -fsSL --retry 3 -o target/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x target/appimagetool
+          APPIMAGETOOL=$PWD/target/appimagetool packaging/build_appimage.sh target/ffmpeg
+          APPIMAGE_EXTRACT_AND_RUN=1 target/dist/DiscMaster-x86_64.AppImage --version
 
-      - name: Create GitHub Release and Upload AppImage
-        uses: softprops/action-gh-release@v2
+      - name: Package Windows zip
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked -p discmaster -p discmaster-gui
+          app=target/dist/DiscMaster
+          mkdir -p $app/THIRD_PARTY
+          cp target/release/discmaster.exe target/release/discmaster-gui.exe target/ffmpeg/*.exe LICENSE $app/
+          cp packaging/THIRD_PARTY/* target/ffmpeg/THIRD_PARTY/* $app/THIRD_PARTY/
+          $app/discmaster.exe drives
+          cd target/dist && 7z a DiscMaster-windows-x64.zip DiscMaster
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: "DiscMaster ${{ github.ref_name }} — Classic GTK Studio & Recovery Suite"
-          tag_name: ${{ github.ref_name }}
-          files: dist/DiscMaster-x86_64.AppImage
-          draft: false
-          prerelease: false
-          body: |
-            ## 💿 DiscMaster ${{ github.ref_name }} Release Notes
+          name: ${{ matrix.artifact }}
+          path: target/dist/${{ matrix.artifact }}
+          if-no-files-found: error
 
-            ### 🎨 Major UI & Aesthetic Overhaul (Classic GTK / Brasero Theme)
-            - **Adwaita Desktop Palette**: Modernized the visual experience with clean neutral desktop tones (`#f5f6f7` window background, `#ffffff` content surfaces, dark charcoal `#2e3436` typography, and `#3584e4` GNOME Blue accents).
-            - **Desktop Menu Bar**: Added native desktop menus (*Disc*, *Tools*, *View*, *Help*) with full keyboard shortcut bindings (`Ctrl+R`, `Ctrl+O`, `Ctrl+L`, `Ctrl+1..5`, `Ctrl+Q`).
-            - **Header Bar & Status Display**: Added an optical drive hardware indicator chip, quick rescan trigger, and status bar.
-            - **Collapsible Activity Drawer**: Diagnostic output terminal can now be toggled on/off to keep the interface clean and distraction-free.
-
-            ### ✨ Core Features & Engine Capabilities
-            - **Live Disc Ripper**: Direct ripping and transcoding of **Video CD (VCD)** `.DAT` tracks, **DVD Video** chapter sequences, and **Audio CD (CDDA)** direct extraction.
-            - **Image Converter**: Native CUE/BIN splitting without mounting tools, TOC-to-CUE conversion, raw CD-ROM XA 2352-byte sector header stripping, and PTS/DTS timestamp repair.
-            - **Video Stitcher**: Visual playlist manager for re-ordering and concatenating video segments with optional force re-encoding.
-            - **Audio Extractor**: Multi-format audio extraction (MP3, WAV, FLAC, AAC) with directory batch processing.
-            - **Media Inspector**: Real-time `ffprobe` stream metadata, bitrates, resolutions, and codecs viewer.
-
-            ### 📦 Download & Running
-            ```bash
-            # Make executable and run
-            chmod +x DiscMaster-x86_64.AppImage
-            ./DiscMaster-x86_64.AppImage
-            ```
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            DiscMaster-x86_64.AppImage
+            DiscMaster-windows-x64.zip
+          generate_release_notes: true

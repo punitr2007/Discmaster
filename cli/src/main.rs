@@ -1,0 +1,283 @@
+//! `discmaster` command line. Progress on stderr, output paths on stdout; `--json` prints one event per line.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+
+use anyhow::Context;
+use clap::{Parser, Subcommand, ValueEnum};
+use discmaster_core::convert::{self, AudioFormat, VideoPreset};
+use discmaster_core::rip::{self, DiscKind};
+use discmaster_core::{Error, Job, ProgressEvent, Result, cue, drives, ffmpeg, launcher, toc};
+
+/// Rip and recover Video CD, DVD and Audio CD. Existing output files are overwritten.
+#[derive(Parser)]
+#[command(name = "discmaster", version)]
+struct Cli {
+    /// Print machine-readable JSON on stdout (jobs print one event per line).
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List optical drives.
+    Drives,
+    /// Rip a disc. DRIVE is a device (/dev/sr0, D:) or a mounted disc folder.
+    Rip {
+        drive: String,
+        #[arg(long = "type", value_enum, default_value_t = Kind::Auto)]
+        kind: Kind,
+        /// Video format for Video CDs (DVDs always become MP4).
+        #[arg(long, value_enum, default_value_t = Video::Mp4)]
+        video: Video,
+        /// Audio format for Audio CDs.
+        #[arg(short, long, value_enum, default_value_t = Audio::Mp3)]
+        format: Audio,
+        /// Output folder.
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Split a BIN/CUE image into tracks (audio to WAV, Video CD to MPEG).
+    Split {
+        cue: PathBuf,
+        /// Output folder.
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Keep MODE2 tracks as raw .bin instead of extracting MPEG.
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Convert a cdrdao/Brasero .toc to .cue.
+    Toc2cue {
+        toc: PathBuf,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Turn raw Video CD (XA) images into one repaired video.
+    Xa {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(short, long)]
+        out: PathBuf,
+        #[arg(long, value_enum, default_value_t = Video::Mp4)]
+        video: Video,
+    },
+    /// Repair the timestamps of a stuttering or out-of-sync video.
+    Fix {
+        input: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+        #[arg(long, value_enum, default_value_t = Video::Mp4)]
+        video: Video,
+    },
+    /// Join videos in the given order.
+    Stitch {
+        #[arg(required = true, num_args = 2..)]
+        inputs: Vec<PathBuf>,
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Re-encode to H.264/AAC (needed when clips differ in size or codec).
+        #[arg(long)]
+        reencode: bool,
+    },
+    /// Extract audio from a file, or from every media file in a folder.
+    Audio {
+        input: PathBuf,
+        /// Output file, or output folder when INPUT is a folder.
+        #[arg(short, long)]
+        out: PathBuf,
+        #[arg(short, long, value_enum, default_value_t = Audio::Mp3)]
+        format: Audio,
+    },
+    /// Add DiscMaster to the app menu (Start menu on Windows). Run it again after moving the program.
+    Install,
+    /// Show ffprobe stream information as JSON.
+    Probe { file: PathBuf },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Kind {
+    Auto,
+    Vcd,
+    Dvd,
+    Cd,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Video {
+    Mp4,
+    Mpeg1,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Audio {
+    Mp3,
+    Wav,
+    Flac,
+    Aac,
+}
+
+impl From<Video> for VideoPreset {
+    fn from(v: Video) -> Self {
+        match v {
+            Video::Mp4 => Self::Mp4,
+            Video::Mpeg1 => Self::Mpeg1,
+        }
+    }
+}
+
+impl From<Audio> for AudioFormat {
+    fn from(a: Audio) -> Self {
+        match a {
+            Audio::Mp3 => Self::Mp3,
+            Audio::Wav => Self::Wav,
+            Audio::Flac => Self::Flac,
+            Audio::Aac => Self::Aac,
+        }
+    }
+}
+
+/// (mount point, device) for a drive argument.
+fn resolve_drive(arg: &str) -> (Option<PathBuf>, Option<String>) {
+    let same = |s: &str| s.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(arg.trim_end_matches(['\\', '/']));
+    let known = drives::list()
+        .into_iter()
+        .find(|d| same(&d.device) || d.mount.as_ref().is_some_and(|m| same(&m.to_string_lossy())));
+    match known {
+        Some(d) => (d.mount, Some(d.device)),
+        None if Path::new(arg).is_dir() => (Some(arg.into()), None),
+        None => (None, Some(arg.into())),
+    }
+}
+
+fn rip_cmd(drive: &str, kind: Kind, video: Video, fmt: Audio, out: &Path, job: &Job) -> Result<Vec<PathBuf>> {
+    #[allow(unused_mut)]
+    let (mut mount, device) = resolve_drive(drive);
+    #[cfg(not(windows))]
+    if let (None, Some(dev), false) = (&mount, &device, matches!(kind, Kind::Cd))
+        && rip::detect(None, Some(dev)).is_none()
+        && drives::mount(dev).is_ok()
+    {
+        mount = resolve_drive(drive).0;
+    }
+    let kind = match kind {
+        Kind::Vcd => DiscKind::Vcd,
+        Kind::Dvd => DiscKind::Dvd,
+        Kind::Cd => DiscKind::AudioCd,
+        Kind::Auto => rip::detect(mount.as_deref(), device.as_deref()).map(|d| d.kind).ok_or_else(|| {
+            Error::Parse(format!(
+                "Could not recognise a disc in {drive}. Check that a Video CD or DVD is mounted, or use --type vcd|dvd|cd."
+            ))
+        })?,
+    };
+    rip::rip_disc(kind, mount.as_deref(), device.as_deref(), out, video.into(), fmt.into(), job)
+}
+
+/// Run `op` on a worker thread and print its events until it finishes.
+fn run_job(json: bool, cancel: &Arc<AtomicBool>, op: impl FnOnce(&Job) -> Result<Vec<PathBuf>> + Send + 'static) -> ExitCode {
+    let (tx, rx) = mpsc::channel();
+    let job = Job::new(tx, cancel.clone());
+    std::thread::spawn(move || job.finish(&op(&job)));
+
+    let mut code = ExitCode::FAILURE;
+    let mut percent_shown = false;
+    for ev in rx {
+        match &ev {
+            ProgressEvent::Done { .. } => code = ExitCode::SUCCESS,
+            ProgressEvent::Failed { .. } if cancel.load(Ordering::Relaxed) => code = ExitCode::from(130),
+            _ => {}
+        }
+        if json {
+            println!("{}", serde_json::to_string(&ev).expect("events are plain data"));
+            continue;
+        }
+        if let ProgressEvent::Percent { pct, eta_secs } = ev {
+            let eta = eta_secs.map(|s| format!("  ETA {}:{:02}", s / 60, s % 60)).unwrap_or_default();
+            eprint!("\r  {pct:5.1}%{eta}    ");
+            let _ = std::io::stderr().flush();
+            percent_shown = true;
+            continue;
+        }
+        if std::mem::take(&mut percent_shown) {
+            eprintln!();
+        }
+        match ev {
+            ProgressEvent::Stage { name, idx, total } => eprintln!("[{idx}/{total}] {name}"),
+            ProgressEvent::Log { line } => eprintln!("{line}"),
+            ProgressEvent::Failed { error } => eprintln!("error: {error}"),
+            ProgressEvent::Done { outputs } => outputs.iter().for_each(|o| println!("{}", o.display())),
+            ProgressEvent::Percent { .. } => {}
+        }
+    }
+    code
+}
+
+fn main() -> anyhow::Result<ExitCode> {
+    let Cli { json, cmd } = Cli::parse();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    // The default Ctrl+C kills us without unwinding, so ffmpeg and partial files would be left behind.
+    ctrlc::set_handler(move || {
+        if flag.swap(true, Ordering::Relaxed) {
+            std::process::exit(130);
+        }
+        eprintln!("\nCancelling... (press Ctrl+C again to quit at once)");
+    })
+    .context("installing the Ctrl+C handler")?;
+
+    Ok(match cmd {
+        Cmd::Drives => {
+            let list = drives::list();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else if list.is_empty() {
+                eprintln!("No optical drives found.");
+            } else {
+                for d in list {
+                    let mount = d.mount.map_or("not mounted".into(), |m| m.display().to_string());
+                    println!("{}\t{}\t{mount}", d.device, d.name);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Cmd::Install => {
+            println!("{}", launcher::install()?.display());
+            ExitCode::SUCCESS
+        }
+        Cmd::Probe { file } => {
+            println!("{}", serde_json::to_string_pretty(&ffmpeg::probe(&file)?)?);
+            ExitCode::SUCCESS
+        }
+        Cmd::Rip { drive, kind, video, format, out } => {
+            run_job(json, &cancel, move |j| rip_cmd(&drive, kind, video, format, &out, j))
+        }
+        Cmd::Split { cue, out, raw } => run_job(json, &cancel, move |j| cue::split(&cue, &out, !raw, j)),
+        Cmd::Toc2cue { toc, out } => {
+            run_job(json, &cancel, move |j| Ok(vec![toc::convert(&toc, out.as_deref(), j)?]))
+        }
+        Cmd::Xa { inputs, out, video } => run_job(json, &cancel, move |j| {
+            convert::xa_to_video(&inputs, &out, video.into(), j)?;
+            Ok(vec![out])
+        }),
+        Cmd::Fix { input, out, video } => run_job(json, &cancel, move |j| {
+            convert::fix_video(&input, &out, video.into(), j)?;
+            Ok(vec![out])
+        }),
+        Cmd::Stitch { inputs, out, reencode } => run_job(json, &cancel, move |j| {
+            convert::stitch(&inputs, &out, reencode, j)?;
+            Ok(vec![out])
+        }),
+        Cmd::Audio { input, out, format } => run_job(json, &cancel, move |j| {
+            if input.is_dir() {
+                return convert::extract_audio_batch(&input, &out, format.into(), j);
+            }
+            convert::extract_audio(&input, &out, format.into(), j)?;
+            Ok(vec![out])
+        }),
+    })
+}

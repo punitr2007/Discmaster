@@ -2,7 +2,7 @@
 Name=DiscMaster
 GenericName=Optical Disc Studio & Ripper
 Comment=Extract, convert, stitch, and rip CD/VCD/DVD optical media
-Exec=/home/punit/Local_Codebase/Projects/DiscMaster/run.sh
+Exec=/home/punit/Local_Codebase/Projects/DiscMaster/legacy/run.sh
 Icon=/home/punit/Local_Codebase/Projects/DiscMaster/assets/discmaster.png
 Terminal=false
 Type=Application

@@ -1,0 +1,108 @@
+//! Optical drive discovery.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Drive {
+    /// `/dev/sr0`, or `D:` on Windows.
+    pub device: String,
+    /// Where the disc's files are, if a disc is mounted.
+    pub mount: Option<PathBuf>,
+    /// Human name, e.g. `HL-DT-ST DVDRAM [MY_DISC]`.
+    pub name: String,
+    /// Volume label of the mounted disc.
+    pub label: Option<String>,
+    /// Media size in 512-byte blocks (Linux; 0 elsewhere). Changes when a disc is swapped, mounted or not.
+    pub blocks: u64,
+}
+
+#[cfg(not(windows))]
+pub fn list() -> Vec<Drive> {
+    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let mut names: Vec<String> = std::fs::read_dir("/sys/block")
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("sr")).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+        .into_iter()
+        .map(|n| {
+            let device = format!("/dev/{n}");
+            let model = std::fs::read_to_string(format!("/sys/block/{n}/device/model"))
+                .map(|m| m.trim().to_string())
+                .ok()
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "CD/DVD Drive".into());
+            let mount = mount_point(&mounts, &device);
+            let label = mount.as_ref().and_then(|m| m.file_name()).map(|l| l.to_string_lossy().into_owned());
+            let name = label.as_ref().map_or(model.clone(), |l| format!("{model} [{l}]"));
+            let blocks = std::fs::read_to_string(format!("/sys/block/{n}/size")).ok().and_then(|s| s.trim().parse().ok());
+            Drive { device, mount, name, label, blocks: blocks.unwrap_or(0) }
+        })
+        .collect()
+}
+
+/// Mount the disc in `device` for the current user (many desktops do not auto-mount).
+#[cfg(not(windows))]
+pub fn mount(device: &str) -> crate::Result<()> {
+    use crate::error::IoAt;
+    let tool = "udisksctl";
+    let out = crate::ffmpeg::command(tool)
+        .args(["mount", "--no-user-interaction", "-b", device])
+        .output()
+        .at(std::path::Path::new(tool))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(crate::Error::ToolFailed { tool: tool.into(), stderr_tail: String::from_utf8_lossy(&out.stderr).into_owned() })
+}
+
+/// Mount point of `device` in /proc/mounts text (fields escape spaces as `\040`).
+#[cfg(not(windows))]
+fn mount_point(mounts: &str, device: &str) -> Option<PathBuf> {
+    let field = mounts.lines().find_map(|l| {
+        let mut f = l.split(' ');
+        (f.next() == Some(device)).then(|| f.next()).flatten()
+    })?;
+    let b = field.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let oct = b.get(i + 1..i + 4).filter(|o| b[i] == b'\\' && o.iter().all(|c| (b'0'..=b'7').contains(c)));
+        if let Some(o) = oct {
+            out.push((o[0] - b'0') * 64 + (o[1] - b'0') * 8 + (o[2] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+}
+
+#[cfg(windows)]
+pub fn list() -> Vec<Drive> {
+    crate::win::cdrom_roots()
+        .into_iter()
+        .map(|root| {
+            let label = crate::win::volume_label(&root);
+            let device = root.trim_end_matches('\\').to_string();
+            let name = match label.as_deref() {
+                Some(l) if !l.is_empty() => format!("{device} [{l}]"),
+                _ => format!("{device} CD/DVD Drive"),
+            };
+            Drive { mount: label.as_ref().map(|_| PathBuf::from(&root)), device, name, label, blocks: 0 }
+        })
+        .collect()
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    #[test]
+    fn mount_point_unescapes() {
+        let m = "/dev/sda1 / ext4 rw 0 0\n/dev/sr0 /run/media/u/MY\\040DISC iso9660 ro 0 0\n";
+        assert_eq!(super::mount_point(m, "/dev/sr0").unwrap().to_str(), Some("/run/media/u/MY DISC"));
+        assert_eq!(super::mount_point(m, "/dev/sr1"), None);
+    }
+}
