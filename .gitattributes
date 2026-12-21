@@ -1,0 +1,4 @@
+# Golden tests compare bytes; shell scripts must keep LF on Windows checkouts.
+tests/fixtures/** -text
+*.sh text eol=lf
+AppRun text eol=lf

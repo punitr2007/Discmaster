@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=DiscMaster
+GenericName=Disc Ripper
+Comment=Rip and recover Video CDs, DVDs and Audio CDs
+Exec=discmaster-gui
+Icon=discmaster
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Video;DiscBurning;
+Keywords=cd;dvd;vcd;rip;audio;video;disc;recover;
+StartupWMClass=discmaster

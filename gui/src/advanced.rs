@@ -1,0 +1,264 @@
+//! Advanced tools: convert, stitch, audio, inspector and log.
+
+use std::path::PathBuf;
+
+use discmaster_core::{convert, cue, ffmpeg, toc};
+use eframe::egui::{self, Ui};
+use serde_json::Value;
+
+use crate::app::{App, VIDEO_EXTS, audio_choices, video_choices};
+use crate::os;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Convert,
+    Stitch,
+    Audio,
+    Inspector,
+    Log,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Convert {
+    #[default]
+    Split,
+    Toc,
+    Xa,
+    Fix,
+}
+
+#[derive(Default)]
+pub struct Advanced {
+    pub tab: Tab,
+    convert: Convert,
+    clips: Vec<PathBuf>,
+    reencode: bool,
+    probed: Option<(PathBuf, Result<Value, String>)>,
+}
+
+fn parent(p: &std::path::Path) -> PathBuf {
+    p.parent().map(PathBuf::from).unwrap_or_default()
+}
+
+impl App {
+    pub fn advanced_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (tab, name) in [
+                (Tab::Convert, "Convert"),
+                (Tab::Stitch, "Join videos"),
+                (Tab::Audio, "Extract audio"),
+                (Tab::Inspector, "Inspect file"),
+                (Tab::Log, "Log"),
+            ] {
+                ui.selectable_value(&mut self.adv.tab, tab, name);
+            }
+        });
+        ui.separator();
+        let idle = self.running.is_none();
+        match self.adv.tab {
+            Tab::Log => self.log_ui(ui),
+            Tab::Inspector => self.inspector_ui(ui),
+            tab => {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.add_enabled_ui(idle, |ui| match tab {
+                        Tab::Stitch => self.stitch_ui(ui),
+                        Tab::Audio => self.audio_ui(ui),
+                        _ => self.convert_ui(ui),
+                    });
+                });
+            }
+        }
+    }
+
+    fn convert_ui(&mut self, ui: &mut Ui) {
+        let op = &mut self.adv.convert;
+        ui.radio_value(op, Convert::Split, "Split a BIN/CUE image into tracks");
+        ui.radio_value(op, Convert::Toc, "Convert a .toc (cdrdao, Brasero) to .cue");
+        ui.radio_value(op, Convert::Xa, "Raw Video CD images to one video (several files are joined in name order)");
+        ui.radio_value(op, Convert::Fix, "Repair a stuttering or out-of-sync video");
+        let op = *op;
+        if matches!(op, Convert::Xa | Convert::Fix) {
+            ui.separator();
+            video_choices(ui, &mut self.video);
+        }
+        ui.add_space(8.0);
+        if !ui.button("Choose file and convert…").clicked() {
+            return;
+        }
+        let video = self.video;
+        match op {
+            Convert::Split => self.pick_files(&["cue"], |app, mut p| {
+                let cue_path = p.remove(0);
+                app.pick_folder(move |app, dir| {
+                    app.start("Splitting image", dir.clone(), false, move |j| cue::split(&cue_path, &dir, true, j));
+                });
+            }),
+            Convert::Toc => self.pick_files(&["toc"], |app, mut p| {
+                let src = p.remove(0);
+                app.pick_save(&src.clone(), "", "cue", move |app, out| {
+                    app.start("Converting TOC", parent(&out), false, move |j| Ok(vec![toc::convert(&src, Some(&out), j)?]));
+                });
+            }),
+            Convert::Xa => self.pick_files(&["bin", "img", "dat"], move |app, mut files| {
+                files.sort();
+                app.pick_save(&files[0].clone(), "", video.ext(), move |app, out| {
+                    app.start("Converting Video CD image", parent(&out), false, move |j| {
+                        convert::xa_to_video(&files, &out, video, j)?;
+                        Ok(vec![out])
+                    });
+                });
+            }),
+            Convert::Fix => self.pick_files(VIDEO_EXTS, move |app, mut p| {
+                let src = p.remove(0);
+                app.pick_save(&src.clone(), "_fixed", video.ext(), move |app, out| {
+                    app.start("Repairing video", parent(&out), false, move |j| {
+                        convert::fix_video(&src, &out, video, j)?;
+                        Ok(vec![out])
+                    });
+                });
+            }),
+        }
+    }
+
+    fn stitch_ui(&mut self, ui: &mut Ui) {
+        ui.label("Videos are joined from top to bottom.");
+        let clips = &mut self.adv.clips;
+        let (mut swap, mut remove) = (None, None);
+        for (i, c) in clips.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let name = c.file_name().unwrap_or_default().to_string_lossy();
+                if ui.add_enabled(i > 0, egui::Button::new("Up")).on_hover_text(format!("Move {name} up")).clicked() {
+                    swap = Some((i, i - 1));
+                }
+                if ui.add_enabled(i + 1 < clips.len(), egui::Button::new("Down")).on_hover_text(format!("Move {name} down")).clicked() {
+                    swap = Some((i, i + 1));
+                }
+                if ui.button("Remove").on_hover_text(format!("Remove {name}")).clicked() {
+                    remove = Some(i);
+                }
+                ui.add(egui::Label::new(format!("{}. {name}", i + 1)).truncate()).on_hover_text(c.to_string_lossy());
+            });
+        }
+        if let Some((a, b)) = swap {
+            clips.swap(a, b);
+        }
+        if let Some(i) = remove {
+            clips.remove(i);
+        }
+        ui.checkbox(&mut self.adv.reencode, "Re-encode (slower; needed when the clips differ in size or format)");
+        ui.horizontal(|ui| {
+            if ui.button("Add videos…").clicked() {
+                self.pick_files(VIDEO_EXTS, |app, mut p| {
+                    p.sort();
+                    app.adv.clips.extend(p);
+                });
+            }
+            if ui.add_enabled(self.adv.clips.len() > 1, egui::Button::new("Join…")).clicked() {
+                let (clips, reencode) = (self.adv.clips.clone(), self.adv.reencode);
+                // Stream copy keeps the codecs, so it must keep the container too.
+                let ext = clips[0].extension().unwrap_or_default().to_ascii_lowercase();
+                let ext = match ext.to_str() {
+                    _ if reencode => "mp4",
+                    Some("mp4" | "mov") => "mp4",
+                    Some("mkv" | "avi") => "mkv",
+                    _ => "mpg",
+                };
+                self.pick_save(&clips[0].clone(), "_joined", ext, move |app, out| {
+                    app.start("Joining videos", parent(&out), false, move |j| {
+                        convert::stitch(&clips, &out, reencode, j)?;
+                        Ok(vec![out])
+                    });
+                });
+            }
+        });
+    }
+
+    fn audio_ui(&mut self, ui: &mut Ui) {
+        audio_choices(ui, &mut self.audio);
+        ui.add_space(8.0);
+        let fmt = self.audio;
+        ui.horizontal(|ui| {
+            if ui.button("Extract from a file…").clicked() {
+                self.pick_files(VIDEO_EXTS, move |app, mut p| {
+                    let src = p.remove(0);
+                    app.pick_save(&src.clone(), "", fmt.ext(), move |app, out| {
+                        app.start("Extracting audio", parent(&out), false, move |j| {
+                            convert::extract_audio(&src, &out, fmt, j)?;
+                            Ok(vec![out])
+                        });
+                    });
+                });
+            }
+            if ui.button("Extract from a whole folder…").clicked() {
+                self.pick_folder(move |app, src| {
+                    // A new folder, so existing music files are never overwritten.
+                    let out = os::fresh_folder(&src, "Extracted audio");
+                    let dir = out.clone();
+                    app.start("Extracting audio", out, true, move |j| convert::extract_audio_batch(&src, &dir, fmt, j));
+                });
+            }
+        });
+        ui.weak("Folder results go into a new \"Extracted audio\" folder inside it.");
+    }
+
+    fn inspector_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Choose a file…").clicked() {
+                self.pick_files(&["mp4", "mkv", "mpg", "mpeg", "vob", "dat", "avi", "mov", "mp3", "wav", "flac", "aac"], |app, mut p| {
+                    let p = p.remove(0);
+                    let info = ffmpeg::probe(&p).map_err(|e| e.to_string());
+                    app.adv.probed = Some((p, info));
+                });
+            }
+            if let Some((p, _)) = &self.adv.probed {
+                if ui.button("Play").clicked()
+                    && let Err(e) = os::open(p)
+                {
+                    self.log.push(format!("[ERROR] Could not open {}: {e}", p.display()));
+                }
+                ui.add(egui::Label::new(p.to_string_lossy()).truncate());
+            }
+        });
+        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| match &self.adv.probed {
+            Some((_, Ok(v))) => json_tree(ui, "File", v, 0),
+            Some((_, Err(e))) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            None => {
+                ui.weak("Shows codecs, size, frame rate, duration and bit rate.");
+            }
+        });
+    }
+
+    fn log_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Copy log").clicked() {
+                ui.ctx().copy_text(self.log.join("\n"));
+            }
+            let last_cmd = self.log.iter().rev().find_map(|l| l.strip_prefix("$ "));
+            if ui.add_enabled(last_cmd.is_some(), egui::Button::new("Copy last ffmpeg command")).clicked() {
+                ui.ctx().copy_text(last_cmd.unwrap_or_default().to_string());
+            }
+        });
+        egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(self.log.join("\n")).monospace()).selectable(true).wrap());
+        });
+    }
+}
+
+fn json_tree(ui: &mut Ui, key: &str, v: &Value, depth: usize) {
+    let children: Vec<(String, &Value)> = match v {
+        Value::Object(m) => m.iter().map(|(k, v)| (k.clone(), v)).collect(),
+        Value::Array(a) => a.iter().enumerate().map(|(i, v)| (format!("{key} {i}"), v)).collect(),
+        _ => {
+            ui.label(format!("{key}: {}", v.as_str().map_or(v.to_string(), str::to_string)));
+            return;
+        }
+    };
+    egui::CollapsingHeader::new(key).default_open(depth < 3).show(ui, |ui| {
+        for (k, child) in children {
+            json_tree(ui, &k, child, depth + 1);
+        }
+    });
+}

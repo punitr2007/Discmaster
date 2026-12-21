@@ -1,0 +1,119 @@
+//! Ripping from a fake drive, including damaged and removed discs. No hardware needed.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+
+use discmaster_core::convert::{AudioFormat, VideoPreset};
+use discmaster_core::fake_drive as fake;
+use discmaster_core::rip::{self, Disc, DiscKind};
+use discmaster_core::{Error, Job, ProgressEvent, Result, cdda, ffmpeg};
+
+const SECTOR: usize = 2352;
+
+/// Audio whose every sector is different and never silent.
+fn pcm(sectors: usize, seed: usize) -> Vec<u8> {
+    (0..sectors * SECTOR).map(|i| ((i / SECTOR * 7 + i % 13 + seed) % 255) as u8 + 1).collect()
+}
+
+/// Rip the fake disc the way the app does. Returns the result and the log.
+fn rip(dir: &Path, audio: AudioFormat) -> (Result<Vec<PathBuf>>, Vec<String>) {
+    let drive = fake::drive(dir);
+    let disc = rip::detect(drive.mount.as_deref(), Some(&drive.device)).expect("disc is recognised");
+    let (tx, rx) = mpsc::channel();
+    let job = Job::new(tx, Arc::default());
+    let out = dir.join("out");
+    let r = rip::rip_disc(disc.kind, drive.mount.as_deref(), Some(&drive.device), &out, VideoPreset::Mp4, audio, &job);
+    let log = rx.try_iter().filter_map(|e| if let ProgressEvent::Log { line } = e { Some(line) } else { None }).collect();
+    (r, log)
+}
+
+fn samples(wav: &Path) -> Vec<u8> {
+    let b = std::fs::read(wav).unwrap();
+    assert_eq!(&b[..4], b"RIFF");
+    b[44..].to_vec()
+}
+
+fn warnings(log: &[String]) -> Vec<&String> {
+    log.iter().filter(|l| l.starts_with("[WARNING]")).collect()
+}
+
+#[test]
+fn audio_cd_is_copied_exactly() {
+    let d = fake::temp_dir("fake-audio");
+    let tracks = [pcm(90, 1), pcm(41, 2), pcm(5, 3)]; // not multiples of the read size
+    fake::audio_cd(&d, &tracks).unwrap();
+    let drive = fake::drive(&d);
+    assert_eq!(rip::detect(None, Some(&drive.device)), Some(Disc { kind: DiscKind::AudioCd, tracks: 3 }));
+    let toc = cdda::read_toc(&drive.device).unwrap();
+    assert_eq!(toc.iter().map(|t| (t.number, t.start_lba, t.sectors)).collect::<Vec<_>>(), [(1, 0, 90), (2, 90, 41), (3, 131, 5)]);
+
+    let (files, log) = rip(&d, AudioFormat::Wav);
+    let files = files.unwrap();
+    assert!(warnings(&log).is_empty(), "{log:?}");
+    for (file, want) in files.iter().zip(&tracks) {
+        assert!(samples(file) == *want, "{} differs from the disc", file.display());
+    }
+}
+
+#[test]
+fn scratches_cost_only_the_damaged_sectors() {
+    let d = fake::temp_dir("fake-scratch");
+    let mut want = pcm(90, 1);
+    fake::audio_cd(&d, std::slice::from_ref(&want)).unwrap();
+    std::fs::write(d.join("faults"), "flaky 7 3\nbad 25\nbad 60\n").unwrap();
+    for bad in [25, 60] {
+        want[bad * SECTOR..(bad + 1) * SECTOR].fill(0);
+    }
+    let (files, log) = rip(&d, AudioFormat::Wav);
+    assert!(samples(&files.unwrap()[0]) == want, "only sectors 25 and 60 may be silent; 7 is readable on retry");
+    assert_eq!(warnings(&log).len(), 1);
+    assert!(warnings(&log)[0].contains("2 unreadable sectors"), "{log:?}");
+}
+
+#[test]
+fn removing_the_disc_is_reported_and_leaves_no_broken_file() {
+    let d = fake::temp_dir("fake-removed");
+    fake::audio_cd(&d, &[pcm(90, 1), pcm(90, 2)]).unwrap();
+    std::fs::write(d.join("faults"), "removed-at 30").unwrap();
+    assert!(rip(&d, AudioFormat::Wav).0.is_err(), "silence must not pass for a rip");
+    assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 0);
+
+    // Pulled out during track 2: track 1 is kept.
+    std::fs::write(d.join("faults"), "removed-at 120").unwrap();
+    let (files, log) = rip(&d, AudioFormat::Wav);
+    assert_eq!(files.unwrap(), [d.join("out/Track_01.wav")]);
+    assert_eq!(warnings(&log).len(), 1);
+    assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 1);
+}
+
+#[test]
+fn video_cd_is_ripped_with_and_without_damage() {
+    let Some(mpeg) = fake::clip("ntsc-vcd", 3) else { return };
+    let d = fake::temp_dir("fake-vcd");
+    fake::video_cd(&d, &[mpeg.clone(), mpeg]).unwrap();
+    // Linux reads sectors from the drive; Windows reads the .DAT files, which have no fake faults.
+    if cfg!(not(windows)) {
+        std::fs::write(d.join("faults"), "bad 60\nbad 61\n").unwrap();
+    }
+    let (files, log) = rip(&d, AudioFormat::Mp3);
+    let files = files.unwrap();
+    assert_eq!(files.len(), 2);
+    for f in &files {
+        let secs = ffmpeg::duration(f).unwrap();
+        assert!((2.7..3.3).contains(&secs), "{} lasts {secs} s", f.display());
+    }
+    let expected = usize::from(cfg!(not(windows)));
+    assert_eq!(warnings(&log).iter().filter(|w| w.contains("2 unreadable sectors")).count(), expected, "{log:?}");
+}
+
+#[test]
+fn copy_protected_dvd_is_refused() {
+    let d = fake::temp_dir("fake-css");
+    let video_ts = d.join("files/VIDEO_TS");
+    std::fs::create_dir_all(&video_ts).unwrap();
+    let mut pack = vec![0u8; 2048];
+    pack[..14].copy_from_slice(&[0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xC3, 0xF8]);
+    pack[14..21].copy_from_slice(&[0, 0, 1, 0xE0, 0x07, 0xEC, 0x90]); // scrambled video packet
+    std::fs::write(video_ts.join("VTS_01_1.VOB"), pack).unwrap();
+    assert!(matches!(rip(&d, AudioFormat::Mp3).0, Err(Error::EncryptedDvd)));
+}

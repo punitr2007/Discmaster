@@ -1,0 +1,279 @@
+//! A pretend optical drive, so ripping can be tested without hardware. Only built with the
+//! `fake-drive` feature, which `cargo test` turns on and release builds do not.
+//!
+//! The "disc" is a folder:
+//! - `disc.cue` + `disc.bin`: the raw sectors (one BIN, 2352 bytes per sector). Leave out for a DVD.
+//! - `files/`: what the operating system shows when the disc is mounted.
+//! - `not-mounted`: if this file exists, the disc must be mounted first.
+//! - `faults`: one problem per line: `bad SECTOR`, `flaky SECTOR TIMES` or `removed-at SECTOR`.
+//!
+//! The device name is `fake:FOLDER`. The fake answers at the lowest level (SCSI commands on Linux,
+//! DeviceIoControl for Windows), so all code above that is the real code. It behaves as those
+//! interfaces are documented; only a real drive can prove that a real drive agrees.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::cdda::windows as win_cd;
+use crate::drives::Drive;
+use crate::ffmpeg::Tool;
+use crate::sector::{CD_SYNC, SECTOR_SIZE, XA_PAYLOAD};
+use crate::{cue, ffmpeg};
+
+const PREFIX: &str = "fake:";
+/// Folder of a fake disc to show in the drive list.
+const ENV: &str = "DISCMASTER_FAKE_DRIVE";
+
+pub struct FakeDrive {
+    /// (is audio, first sector); track numbers count from 1.
+    tracks: Vec<(bool, u32)>,
+    bin: Vec<u8>,
+    bad: HashSet<u32>,
+    flaky: RefCell<HashMap<u32, u32>>,
+    removed_at: u32,
+}
+
+enum Problem {
+    Unreadable,
+    Removed,
+    WrongRequest,
+}
+
+pub fn is_fake(device: &str) -> bool {
+    device.starts_with(PREFIX)
+}
+
+/// The drive holding the fake disc in `dir`, as [`crate::drives::list`] reports it.
+pub fn drive(dir: &Path) -> Drive {
+    let files = dir.join("files");
+    let mount = (files.is_dir() && !dir.join("not-mounted").exists()).then_some(files);
+    let label = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+    let blocks = std::fs::metadata(dir.join("disc.bin")).map_or(1, |m| m.len() / 512);
+    Drive { device: format!("{PREFIX}{}", dir.display()), name: "Fake drive".into(), label: label.filter(|_| mount.is_some()), mount, blocks }
+}
+
+pub(crate) fn from_env() -> Option<Drive> {
+    std::env::var_os(ENV).map(|d| drive(Path::new(&d)))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn mount(device: &str) -> Option<io::Result<()>> {
+    let dir = Path::new(device.strip_prefix(PREFIX)?);
+    Some(if dir.join("files").is_dir() {
+        std::fs::remove_file(dir.join("not-mounted"))
+    } else {
+        Err(io::Error::other("no file system on this disc"))
+    })
+}
+
+impl FakeDrive {
+    /// `None` when `device` is a real drive.
+    pub(crate) fn open(device: &str) -> Option<io::Result<Self>> {
+        device.strip_prefix(PREFIX).map(|dir| Self::load(Path::new(dir)))
+    }
+
+    fn load(dir: &Path) -> io::Result<Self> {
+        let sheet = std::fs::read_to_string(dir.join("disc.cue"))?;
+        let tracks = cue::parse(&sheet).map_err(io::Error::other)?;
+        let mut drive = Self {
+            tracks: tracks.iter().map(|t| (t.kind == "AUDIO", t.index01 as u32)).collect(),
+            bin: std::fs::read(dir.join("disc.bin"))?,
+            bad: HashSet::new(),
+            flaky: RefCell::default(),
+            removed_at: u32::MAX,
+        };
+        for line in std::fs::read_to_string(dir.join("faults")).unwrap_or_default().lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let num = |i: usize| words.get(i).and_then(|w| w.parse().ok()).ok_or_else(|| io::Error::other(format!("bad fault: {line}")));
+            match words.first() {
+                Some(&"bad") => drop(drive.bad.insert(num(1)?)),
+                Some(&"flaky") => drop(drive.flaky.get_mut().insert(num(1)?, num(2)?)),
+                Some(&"removed-at") => drive.removed_at = num(1)?,
+                None => {}
+                Some(_) => return Err(io::Error::other(format!("unknown fault: {line}"))),
+            }
+        }
+        Ok(drive)
+    }
+
+    fn end(&self) -> u32 {
+        (self.bin.len() / SECTOR_SIZE) as u32
+    }
+
+    fn read(&self, lba: u32, count: u32, out: &mut [u8]) -> Result<(), Problem> {
+        let range = lba..lba.saturating_add(count);
+        if range.end > self.removed_at {
+            return Err(Problem::Removed);
+        }
+        if count == 0 || range.end > self.end() || out.len() != count as usize * SECTOR_SIZE || out.len() > 65536 {
+            return Err(Problem::WrongRequest);
+        }
+        for lba in range {
+            if self.bad.contains(&lba) {
+                return Err(Problem::Unreadable);
+            }
+            if let Some(left) = self.flaky.borrow_mut().get_mut(&lba).filter(|n| **n > 0) {
+                *left -= 1;
+                return Err(Problem::Unreadable);
+            }
+        }
+        out.copy_from_slice(&self.bin[lba as usize * SECTOR_SIZE..][..out.len()]);
+        Ok(())
+    }
+}
+
+/// Answers like cdrom.sys on Windows.
+impl win_cd::Port for FakeDrive {
+    fn ioctl(&self, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
+        let win32 = |code| Err(io::Error::from_raw_os_error(code));
+        match code {
+            win_cd::IOCTL_CDROM_READ_TOC => {
+                let mut toc = vec![0, 0, 1, self.tracks.len() as u8];
+                let lead_out = (0xAA, false, self.end());
+                let tracks = self.tracks.iter().enumerate().map(|(i, t)| (i as u8 + 1, !t.0, t.1));
+                for (number, data, lba) in tracks.chain([lead_out]) {
+                    let f = lba + 150;
+                    let msf = [0, (f / 75 / 60) as u8, (f / 75 % 60) as u8, (f % 75) as u8];
+                    toc.extend([0, 0x10 | if data { 4 } else { 0 }, number, 0]);
+                    toc.extend(msf);
+                }
+                out[..toc.len()].copy_from_slice(&toc);
+                Ok(toc.len())
+            }
+            win_cd::IOCTL_CDROM_RAW_READ if input.len() == 16 => {
+                let offset = i64::from_le_bytes(input[..8].try_into().unwrap());
+                let [count, mode] = [8, 12].map(|i| u32::from_le_bytes(input[i..i + 4].try_into().unwrap()));
+                let lba = (offset / 2048) as u32;
+                let audio = self.tracks.iter().rev().find(|t| t.1 <= lba).is_some_and(|t| t.0);
+                if offset % 2048 != 0 || mode != win_cd::TRACK_MODE_CDDA || !audio {
+                    return win32(87); // ERROR_INVALID_PARAMETER
+                }
+                match self.read(lba, count, out) {
+                    Ok(()) => Ok(out.len()),
+                    Err(Problem::Unreadable) => win32(23), // ERROR_CRC
+                    Err(Problem::Removed) => win32(21),    // ERROR_NOT_READY
+                    Err(Problem::WrongRequest) => win32(87),
+                }
+            }
+            _ => win32(1), // ERROR_INVALID_FUNCTION
+        }
+    }
+}
+
+/// Answers like the Linux cdrom driver and a SCSI drive.
+#[cfg(not(windows))]
+impl crate::raw_cd::Port for FakeDrive {
+    fn track_range(&self) -> io::Result<[u8; 2]> {
+        Ok([1, self.tracks.len() as u8])
+    }
+
+    fn track_start(&self, track: u8) -> io::Result<(u8, i32)> {
+        if track == crate::raw_cd::LEAD_OUT {
+            return Ok((0x10, self.end() as i32));
+        }
+        let (audio, lba) = self.tracks[usize::from(track) - 1];
+        Ok((if audio { 0x01 } else { 0x41 }, lba as i32))
+    }
+
+    fn command(&self, cmd: &[u8; 12], out: &mut [u8]) -> io::Result<crate::raw_cd::Answer> {
+        let lba = u32::from_be_bytes(cmd[2..6].try_into().unwrap());
+        let count = u32::from_be_bytes([0, cmd[6], cmd[7], cmd[8]]);
+        let result = if cmd[0] == 0xBE && cmd[9] == 0xF8 { self.read(lba, count, out) } else { Err(Problem::WrongRequest) };
+        let mut answer = crate::raw_cd::Answer::default();
+        if let Err(problem) = result {
+            answer.status = 2; // CHECK CONDITION
+            answer.sense[0] = 0x70;
+            answer.sense[2] = match problem {
+                Problem::Unreadable => 3,   // MEDIUM ERROR
+                Problem::Removed => 2,      // NOT READY
+                Problem::WrongRequest => 5, // ILLEGAL REQUEST
+            };
+        }
+        Ok(answer)
+    }
+}
+
+// ── Making fake discs ──────────────────────────────────────────────────
+
+/// Write `disc.cue` and `disc.bin` from whole-sector tracks: (is audio, data).
+fn write_disc(dir: &Path, tracks: &[(bool, Vec<u8>)]) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let (mut sheet, mut bin) = (String::from("FILE \"disc.bin\" BINARY\n"), Vec::new());
+    for (i, (audio, data)) in tracks.iter().enumerate() {
+        assert_eq!(data.len() % SECTOR_SIZE, 0, "track {} is not whole sectors", i + 1);
+        let start = cue::frames_to_msf((bin.len() / SECTOR_SIZE) as u64);
+        let kind = if *audio { "AUDIO" } else { "MODE2/2352" };
+        sheet += &format!("  TRACK {:02} {kind}\n    INDEX 01 {start}\n", i + 1);
+        bin.extend(data);
+    }
+    std::fs::write(dir.join("disc.cue"), sheet)?;
+    std::fs::write(dir.join("disc.bin"), bin)
+}
+
+/// An Audio CD with these tracks (16-bit stereo 44.1 kHz PCM).
+pub fn audio_cd(dir: &Path, tracks: &[Vec<u8>]) -> io::Result<()> {
+    write_disc(dir, &tracks.iter().map(|t| (true, t.clone())).collect::<Vec<_>>())
+}
+
+/// Raw Mode 2 Form 2 sectors around a VCD-style MPEG stream.
+pub fn xa_sectors(mpeg: &[u8]) -> Vec<u8> {
+    let mut sectors = Vec::new();
+    for pack in mpeg.chunks(XA_PAYLOAD) {
+        let mut s = vec![0u8; SECTOR_SIZE];
+        s[..12].copy_from_slice(&CD_SYNC);
+        s[15] = 2;
+        (s[18], s[22]) = (0x64, 0x64);
+        s[24..24 + pack.len()].copy_from_slice(pack);
+        sectors.extend(s);
+    }
+    sectors
+}
+
+/// A `.DAT` file as Windows shows it on a Video CD: a 44-byte RIFF/CDXA header, then raw sectors.
+pub fn windows_dat(sectors: &[u8]) -> Vec<u8> {
+    let mut riff = b"RIFF\0\0\0\0CDXAfmt \x10\0\0\0".to_vec();
+    riff.resize(44, 0);
+    riff.extend(sectors);
+    riff
+}
+
+/// A Video CD with these MPEG tracks. Like the real thing, the `.DAT` files hold raw sectors
+/// on Windows and cannot be read on Linux.
+pub fn video_cd(dir: &Path, tracks: &[Vec<u8>]) -> io::Result<()> {
+    let mut disc = vec![(false, vec![0u8; 16 * SECTOR_SIZE])]; // track 1: file system only
+    let mpegav = dir.join("files/MPEGAV");
+    std::fs::create_dir_all(&mpegav)?;
+    for (i, mpeg) in tracks.iter().enumerate() {
+        let sectors = xa_sectors(mpeg);
+        let dat = mpegav.join(format!("AVSEQ{:02}.DAT", i + 1));
+        std::fs::write(&dat, if cfg!(windows) { windows_dat(&sectors) } else { b"Input/output error".to_vec() })?;
+        disc.push((false, sectors));
+    }
+    write_disc(dir, &disc)
+}
+
+/// Test pattern with a tone, encoded for a `ntsc-vcd` or `ntsc-dvd` disc.
+/// `None` when ffmpeg is not installed, so tests can skip.
+pub fn clip(target: &str, secs: u32) -> Option<Vec<u8>> {
+    let ffmpeg = Tool::Ffmpeg.find().filter(|_| Tool::Ffprobe.find().is_some())?;
+    let out = ffmpeg::command(ffmpeg)
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc=duration={secs}:size=352x240:rate=30000/1001"))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("sine=duration={secs}:sample_rate=44100"))
+        .args(["-target", target, "pipe:1"])
+        .output()
+        .expect("ffmpeg starts");
+    assert!(out.status.success(), "could not make a test clip: {}", String::from_utf8_lossy(&out.stderr));
+    Some(out.stdout)
+}
+
+/// A fresh, empty folder for one test.
+pub fn temp_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("dm-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("temp folder");
+    d
+}

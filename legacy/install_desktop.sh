@@ -6,7 +6,7 @@ APP_DIR="$HOME/.local/share/applications"
 DESKTOP_OUT="$APP_DIR/discmaster.desktop"
 
 EXEC_PATH="${1:-$SCRIPT_DIR/run.sh}"
-ICON_PATH="${2:-$SCRIPT_DIR/assets/discmaster.png}"
+ICON_PATH="${2:-$SCRIPT_DIR/../assets/discmaster.png}"
 
 mkdir -p "$APP_DIR"
 
