@@ -59,11 +59,48 @@ pub fn rip(device: &str, out_dir: &Path, fmt: AudioFormat, job: &Job) -> Result<
             args.extend(fmt.codec_args());
             args.push(out.to_string_lossy().into_owned());
             let duration = Some(f64::from(t.sectors) / 75.0);
-            ffmpeg::run(Run { args, duration, outputs: vec![out.clone()], ..Run::default() }, job)?;
+            let encoded = ffmpeg::run(Run { args, duration, outputs: vec![out.clone()], ..Run::default() }, job);
+            if let Some(kept) = keep_wav_if_failed(encoded, &wav, t.number, job)? {
+                return Ok(kept);
+            }
         } else {
             cleanup.keep();
         }
         job.log(format!("Saved {}", out.display()));
         Ok(out)
     })
+}
+
+/// Reading the disc is the slow, precious part: if only the encoding failed, keep the audio as WAV.
+fn keep_wav_if_failed(encoded: Result<()>, wav: &Path, number: u32, job: &Job) -> Result<Option<PathBuf>> {
+    match encoded {
+        Ok(()) => Ok(None),
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(e) => {
+            let kept = wav.with_file_name(format!("Track_{number:02}.wav"));
+            std::fs::rename(wav, &kept).at(&kept)?;
+            job.log(format!("[WARNING] Track {number:02} could not be encoded, so it was kept as WAV: {e}"));
+            Ok(Some(kept))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_encoding_keeps_the_ripped_audio() {
+        let d = std::env::temp_dir().join(format!("dm-keepwav-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let wav = d.join(".Track_03.part.wav");
+        std::fs::write(&wav, b"audio").unwrap();
+        let (job, _rx) = crate::job::test_job();
+        assert!(matches!(keep_wav_if_failed(Err(Error::Cancelled), &wav, 3, &job), Err(Error::Cancelled)));
+        assert_eq!(keep_wav_if_failed(Ok(()), &wav, 3, &job).unwrap(), None);
+        let kept = keep_wav_if_failed(Err(Error::Parse("no encoder".into())), &wav, 3, &job).unwrap().unwrap();
+        assert_eq!(kept, d.join("Track_03.wav"));
+        assert_eq!(std::fs::read(&kept).unwrap(), b"audio");
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }
