@@ -203,8 +203,7 @@ impl App {
 
     fn poll(&mut self) {
         while let Some(infos) = self.scan.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) {
-            self.drive_idx = self.drive_idx.min(infos.len().saturating_sub(1));
-            self.drives = infos;
+            self.set_drives(infos);
         }
 
         if let Some((rx, then)) = self.dialog.take() {
@@ -239,6 +238,15 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Keep the chosen drive while it holds a disc; otherwise move to the first drive that does.
+    fn set_drives(&mut self, infos: Vec<DriveInfo>) {
+        let chosen = self.drives.get(self.drive_idx).map(|d| &d.drive.device);
+        let same = infos.iter().position(|d| Some(&d.drive.device) == chosen);
+        let with_disc = infos.iter().position(|d| d.disc.is_some());
+        self.drive_idx = same.filter(|i| infos[*i].disc.is_some()).or(with_disc).or(same).unwrap_or(0);
+        self.drives = infos;
     }
 
     fn finish(&mut self, result: Result<Vec<PathBuf>, String>) {
@@ -366,7 +374,7 @@ impl App {
         section(ui, "2. Choose a format", |ui| match (kind, file_ext) {
             (Some(DiscKind::AudioCd), _) => {
                 audio_choices(ui, &mut self.audio);
-                ui.weak(format!("Method: {}", cdda::METHOD_NOTE));
+                ui.weak(format!("Method: {}", *cdda::METHOD_NOTE));
             }
             (Some(DiscKind::Dvd), _) => {
                 ui.label("MP4 video of the main movie. Plays on phones, TVs and computers.");
@@ -442,7 +450,8 @@ impl App {
                 ui.label("This is not a Video CD, DVD or Audio CD.");
             }
             (None, None) => {
-                ui.label("No disc recognised. Insert one, or press Mount if it is already in the drive.");
+                let mount = if cfg!(windows) { "." } else { ", or press Mount if it is already in the drive." };
+                ui.label(format!("No disc recognised. Insert one{mount}"));
                 #[cfg(not(windows))]
                 if let Some(dev) = src.device.clone()
                     && ui.button("Mount disc").clicked()
@@ -611,6 +620,7 @@ fn brief(e: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use discmaster_core::fake_drive as fake;
     use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
     use std::time::Instant;
 
@@ -633,10 +643,7 @@ mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dm-gui-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        fake::temp_dir(&format!("gui-{name}"))
     }
 
     /// Set DM_SHOTS=<dir> to save what each test sees.
@@ -657,13 +664,54 @@ mod tests {
     }
 
     fn clip(path: &Path, secs: u32) -> bool {
-        if Tool::Ffmpeg.find().is_none() || Tool::Ffprobe.find().is_none() {
-            return false;
-        }
-        let video = format!("testsrc=duration={secs}:size=352x240:rate=30000/1001");
-        let audio = format!("sine=duration={secs}");
-        let args = ["-v", "error", "-f", "lavfi", "-i", &video, "-f", "lavfi", "-i", &audio, "-target", "ntsc-vcd", "-f", "vcd"];
-        std::process::Command::new("ffmpeg").args(args).arg(path).status().unwrap().success()
+        fake::clip("ntsc-vcd", secs).map(|mpeg| std::fs::write(path, mpeg).unwrap()).is_some()
+    }
+
+    /// Put the fake disc in `dir` into the app's drive list, as the scanner does.
+    fn insert(h: &mut H, dir: &Path) {
+        let drive = fake::drive(dir);
+        let disc = rip::detect(drive.mount.as_deref(), Some(&drive.device));
+        h.state_mut().drives = vec![DriveInfo { drive, disc }];
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn rips_an_audio_cd_from_the_drive_and_survives_its_removal() {
+        let d = temp("drive");
+        fake::audio_cd(&d, &[vec![5; 2352 * 80], vec![9; 2352 * 80]]).unwrap();
+        let mut h = harness(&d);
+        insert(&mut h, &d);
+        h.get_by_label("Audio CD, 2 tracks");
+        h.get_by_label_contains("WAV").click();
+        h.run_steps(2);
+        h.get_by_label("Rip disc").click();
+        h.run_steps(2);
+        wait(&mut h, "rip", |a| a.running.is_none());
+        h.get_by_label("Finished: 2 files saved.");
+        assert_eq!(std::fs::read(d.join("out/Audio CD/Track_02.wav")).unwrap()[44..], vec![9; 2352 * 80]);
+
+        std::fs::write(d.join("faults"), "removed-at 10").unwrap();
+        h.get_by_label("Rip disc").click();
+        h.run_steps(2);
+        wait(&mut h, "failure", |a| a.running.is_none());
+        assert!(matches!(h.state().outcome, Some(Outcome::Failed(_))));
+        assert!(!d.join("out/Audio CD (2)").exists(), "no empty folder is left");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn mount_button_makes_a_video_cd_usable() {
+        let d = temp("mount");
+        fake::video_cd(&d, &[vec![0; 2324]]).unwrap();
+        std::fs::write(d.join("not-mounted"), "").unwrap();
+        let mut h = harness(&d);
+        insert(&mut h, &d);
+        assert!(h.get_by_label("Rip disc").accesskit_node().is_disabled());
+        h.get_by_label("Mount disc").click();
+        h.run_steps(2);
+        wait(&mut h, "mount", |a| a.running.is_none());
+        insert(&mut h, &d);
+        h.get_by_label("Video CD, 1 track");
     }
 
     #[test]
@@ -748,6 +796,23 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.state().audio, AudioFormat::Flac);
         shot(&mut h, "7-audio-cd");
+    }
+
+    #[test]
+    fn empty_drives_do_not_hide_the_one_with_a_disc() {
+        let mut app = App::without_scanner(&Context::default());
+        let mut scan = |discs: &[(&str, bool)]| {
+            app.set_drives(discs.iter().map(|&(device, full)| DriveInfo {
+                drive: Drive { device: device.into(), mount: None, name: device.into(), label: None, blocks: 0 },
+                disc: full.then_some(Disc { kind: DiscKind::AudioCd, tracks: 1 }),
+            }).collect());
+            app.drives.get(app.drive_idx).map(|d| d.drive.device.clone()).unwrap_or_default()
+        };
+        assert_eq!(scan(&[]), "");
+        assert_eq!(scan(&[("E:", false), ("F:", false)]), "E:");
+        assert_eq!(scan(&[("E:", false), ("F:", true)]), "F:");
+        assert_eq!(scan(&[("D:", true), ("E:", false), ("F:", true)]), "F:", "the choice is kept when drives appear");
+        assert_eq!(scan(&[("D:", false), ("F:", false)]), "F:");
     }
 
     #[test]

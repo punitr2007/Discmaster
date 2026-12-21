@@ -4,18 +4,20 @@
 
 use std::ffi::{c_int, c_uint, c_ulong, c_void};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::rc::Rc;
 
 use crate::error::IoAt;
+use crate::raw_track::{Fail, RawTrack};
 use crate::sector::SECTOR_SIZE;
 use crate::{Error, Result};
 
 const CDROMREADTOCHDR: c_ulong = 0x5305;
 const CDROMREADTOCENTRY: c_ulong = 0x5306;
 const SG_IO: c_ulong = 0x2285;
-const LEAD_OUT: u8 = 0xAA;
+pub const LEAD_OUT: u8 = 0xAA;
 /// Sectors per command: 26 x 2352 B stays under the 64 KiB limit of USB drives.
 const CHUNK: u32 = 26;
 
@@ -61,151 +63,126 @@ struct SgIoHdr {
     info: c_uint,
 }
 
-enum Fail {
-    /// These sectors cannot be read; others may be fine.
-    Sectors,
-    /// The disc or drive is gone.
-    Drive(io::Error),
+/// What the drive answered to a SCSI command.
+#[derive(Default)]
+pub struct Answer {
+    pub status: u8,
+    pub host_status: u16,
+    /// Bytes that were requested but not delivered.
+    pub missing: i32,
+    pub sense: [u8; 32],
+}
+
+/// The three requests we send to an optical drive.
+pub trait Port {
+    /// First and last track number.
+    fn track_range(&self) -> io::Result<[u8; 2]>;
+    /// (ADR and control byte, start sector) of a track; `LEAD_OUT` gives the end of the disc.
+    fn track_start(&self, track: u8) -> io::Result<(u8, i32)>;
+    fn command(&self, cmd: &[u8; 12], out: &mut [u8]) -> io::Result<Answer>;
+}
+
+fn open(device: &str) -> io::Result<Rc<dyn Port>> {
+    #[cfg(feature = "fake-drive")]
+    if let Some(fake) = crate::fake_drive::FakeDrive::open(device) {
+        return Ok(Rc::new(fake?));
+    }
+    Ok(Rc::new(File::open(device)?))
 }
 
 /// SCSI READ CD: whole raw sectors of any type.
-fn read_cd(dev: &File, lba: u32, count: u32, out: &mut [u8]) -> Result<(), Fail> {
+fn read_cd(dev: &dyn Port, lba: u32, count: u32, out: &mut [u8]) -> Result<(), Fail> {
     assert_eq!(out.len(), count as usize * SECTOR_SIZE);
     let mut cmd = [0u8; 12];
     cmd[0] = 0xBE;
     cmd[2..6].copy_from_slice(&lba.to_be_bytes());
     cmd[6..9].copy_from_slice(&count.to_be_bytes()[1..]);
     cmd[9] = 0xF8; // sync + headers + user data + EDC/ECC
-    let mut sense = [0u8; 32];
-    let mut hdr = SgIoHdr {
-        interface_id: c_int::from(b'S'),
-        dxfer_direction: -3, // from device
-        cmd_len: 12,
-        mx_sb_len: 32,
-        iovec_count: 0,
-        dxfer_len: count * SECTOR_SIZE as u32,
-        dxferp: out.as_mut_ptr().cast(),
-        cmdp: cmd.as_ptr(),
-        sbp: sense.as_mut_ptr(),
-        timeout_ms: 30_000,
-        flags: 0,
-        pack_id: 0,
-        usr_ptr: std::ptr::null_mut(),
-        status: 0,
-        masked_status: 0,
-        msg_status: 0,
-        sb_len_wr: 0,
-        host_status: 0,
-        driver_status: 0,
-        resid: 0,
-        duration: 0,
-        info: 0,
-    };
-    // SAFETY: `hdr` matches sg_io_hdr, and every buffer it points to outlives this synchronous call.
-    if unsafe { ioctl(dev.as_raw_fd(), SG_IO, (&raw mut hdr).cast()) } < 0 {
-        return Err(Fail::Drive(io::Error::last_os_error()));
-    }
-    if hdr.status == 0 && hdr.host_status == 0 && hdr.resid == 0 {
+    let a = dev.command(&cmd, out).map_err(Fail::Drive)?;
+    if a.status == 0 && a.host_status == 0 && a.missing == 0 {
         return Ok(());
     }
-    let key = if sense[0] & 0x7F >= 0x72 { sense[1] } else { sense[2] } & 0x0F;
+    let key = if a.sense[0] & 0x7F >= 0x72 { a.sense[1] } else { a.sense[2] } & 0x0F;
     // Not ready, unit attention (disc changed) or no connection.
-    if matches!(key, 2 | 6) || hdr.host_status == 1 {
+    if matches!(key, 2 | 6) || a.host_status == 1 {
         return Err(Fail::Drive(io::Error::other("the disc was removed or the drive stopped responding")));
     }
     Err(Fail::Sectors)
 }
 
-/// Fills the buffer with (first sector, sector count).
-type ReadSectors = Box<dyn FnMut(u32, u32, &mut [u8]) -> Result<(), Fail>>;
-
-/// A track as a stream of raw sectors. Unreadable sectors come out as zeros and are counted.
-pub struct RawTrack {
-    read: ReadSectors,
-    lba: u32,
-    end: u32,
-    /// Read one sector at a time up to here, to lose only the bad ones.
-    careful_until: u32,
-    buf: Vec<u8>,
-    pos: usize,
-    pub bad: u32,
-}
-
-impl RawTrack {
-    fn new(start: u32, end: u32, read: ReadSectors) -> Self {
-        Self { read, lba: start, end, careful_until: 0, buf: Vec::new(), pos: 0, bad: 0 }
-    }
-
-    pub fn sectors(&self) -> u64 {
-        u64::from(self.end - self.lba)
-    }
-
-    fn fill(&mut self) -> io::Result<()> {
-        let n = if self.lba < self.careful_until { 1 } else { CHUNK.min(self.end - self.lba) };
-        self.pos = 0;
-        self.buf.resize(n as usize * SECTOR_SIZE, 0);
-        match (self.read)(self.lba, n, &mut self.buf) {
-            Ok(()) => {}
-            Err(_) if n > 1 => {
-                self.careful_until = self.lba + n;
-                return self.fill();
-            }
-            Err(Fail::Sectors) => {
-                self.buf.fill(0);
-                self.bad += 1;
-            }
-            Err(Fail::Drive(e)) => {
-                self.buf.clear();
-                return Err(e);
-            }
+impl Port for File {
+    fn track_range(&self) -> io::Result<[u8; 2]> {
+        let mut range = [0u8; 2]; // struct cdrom_tochdr
+        // SAFETY: the kernel writes exactly the two bytes of cdrom_tochdr.
+        if unsafe { ioctl(self.as_raw_fd(), CDROMREADTOCHDR, range.as_mut_ptr().cast()) } < 0 {
+            return Err(io::Error::last_os_error());
         }
-        self.lba += n;
-        Ok(())
+        Ok(range)
     }
-}
 
-impl Read for RawTrack {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.pos == self.buf.len() {
-            if self.lba >= self.end {
-                return Ok(0);
-            }
-            self.fill()?;
+    fn track_start(&self, track: u8) -> io::Result<(u8, i32)> {
+        let mut e = TocEntry { track, format: 1, ..TocEntry::default() }; // 1 = LBA addresses
+        // SAFETY: `e` matches cdrom_tocentry.
+        if unsafe { ioctl(self.as_raw_fd(), CDROMREADTOCENTRY, (&raw mut e).cast()) } < 0 {
+            return Err(io::Error::last_os_error());
         }
-        let n = (&self.buf[self.pos..]).read(out)?;
-        self.pos += n;
-        Ok(n)
+        Ok((e.adr_ctrl, e.lba))
+    }
+
+    fn command(&self, cmd: &[u8; 12], out: &mut [u8]) -> io::Result<Answer> {
+        let mut sense = [0u8; 32];
+        let mut hdr = SgIoHdr {
+            interface_id: c_int::from(b'S'),
+            dxfer_direction: -3, // from device
+            cmd_len: 12,
+            mx_sb_len: 32,
+            iovec_count: 0,
+            dxfer_len: c_uint::try_from(out.len()).map_err(io::Error::other)?,
+            dxferp: out.as_mut_ptr().cast(),
+            cmdp: cmd.as_ptr(),
+            sbp: sense.as_mut_ptr(),
+            timeout_ms: 30_000,
+            flags: 0,
+            pack_id: 0,
+            usr_ptr: std::ptr::null_mut(),
+            status: 0,
+            masked_status: 0,
+            msg_status: 0,
+            sb_len_wr: 0,
+            host_status: 0,
+            driver_status: 0,
+            resid: 0,
+            duration: 0,
+            info: 0,
+        };
+        // SAFETY: `hdr` matches sg_io_hdr, and every buffer it points to outlives this synchronous call.
+        if unsafe { ioctl(self.as_raw_fd(), SG_IO, (&raw mut hdr).cast()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Answer { status: hdr.status, host_status: hdr.host_status, missing: hdr.resid, sense })
     }
 }
 
 /// The video tracks of the Video CD in `device`. Track 1 holds only the file system.
 pub fn vcd_tracks(device: &str) -> Result<Vec<RawTrack>> {
     let path = Path::new(device);
-    let dev = File::open(path).at(path)?;
-    let mut range = [0u8; 2]; // struct cdrom_tochdr: first and last track
-    // SAFETY: the kernel writes exactly the two bytes of cdrom_tochdr.
-    if unsafe { ioctl(dev.as_raw_fd(), CDROMREADTOCHDR, range.as_mut_ptr().cast()) } < 0 {
-        return Err(io::Error::last_os_error()).at(path);
-    }
+    let dev = open(device).at(path)?;
+    let [first, last] = dev.track_range().at(path)?;
     let mut starts = Vec::new();
-    for track in (range[0]..=range[1]).chain([LEAD_OUT]) {
-        let mut e = TocEntry { track, format: 1, ..TocEntry::default() }; // 1 = LBA addresses
-        // SAFETY: `e` matches cdrom_tocentry.
-        if unsafe { ioctl(dev.as_raw_fd(), CDROMREADTOCENTRY, (&raw mut e).cast()) } < 0 {
-            return Err(io::Error::last_os_error()).at(path);
-        }
-        let lba = u32::try_from(e.lba).map_err(|_| Error::Parse(format!("Bad table of contents on {device}.")))?;
-        starts.push((lba, e.adr_ctrl & 0x40 != 0)); // control bit 2: data track
+    for track in (first..=last).chain([LEAD_OUT]) {
+        let (adr_ctrl, lba) = dev.track_start(track).at(path)?;
+        let lba = u32::try_from(lba).map_err(|_| Error::Parse(format!("Bad table of contents on {device}.")))?;
+        starts.push((lba, adr_ctrl & 0x40 != 0)); // control bit 2: data track
     }
-    starts
+    Ok(starts
         .windows(2)
         .skip(1)
         .filter(|w| w[0].1 && w[1].0 > w[0].0)
         .map(|w| {
-            let dev = dev.try_clone().at(path)?;
-            Ok(RawTrack::new(w[0].0, w[1].0, Box::new(move |lba, n, out| read_cd(&dev, lba, n, out))))
+            let dev = dev.clone();
+            RawTrack::new(w[0].0, w[1].0, CHUNK, Box::new(move |lba, n, out| read_cd(&*dev, lba, n, out)))
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -217,34 +194,5 @@ mod tests {
         assert_eq!(size_of::<TocEntry>(), 12);
         #[cfg(target_pointer_width = "64")]
         assert_eq!(size_of::<SgIoHdr>(), 88);
-    }
-
-    #[test]
-    fn loses_only_the_bad_sectors() {
-        // Sectors 110 and 140 are damaged; any read touching them fails.
-        let mut t = RawTrack::new(100, 200, Box::new(|lba, n, out| {
-            if (lba..lba + n).any(|s| s == 110 || s == 140) {
-                return Err(Fail::Sectors);
-            }
-            for (i, s) in out.chunks_mut(SECTOR_SIZE).enumerate() {
-                s.fill((lba + i as u32) as u8);
-            }
-            Ok(())
-        }));
-        let mut all = Vec::new();
-        t.read_to_end(&mut all).unwrap();
-        assert_eq!((all.len(), t.bad), (100 * SECTOR_SIZE, 2));
-        for (i, s) in all.chunks(SECTOR_SIZE).enumerate() {
-            let want = if i == 10 || i == 40 { 0 } else { 100 + i as u8 };
-            assert!(s.iter().all(|b| *b == want), "sector {i}");
-        }
-    }
-
-    #[test]
-    fn removed_disc_is_an_error_not_a_short_file() {
-        let mut t = RawTrack::new(0, 100, Box::new(|lba, _, _| {
-            if lba < 50 { Ok(()) } else { Err(Fail::Drive(io::Error::other("gone"))) }
-        }));
-        assert!(t.read_to_end(&mut Vec::new()).is_err());
     }
 }

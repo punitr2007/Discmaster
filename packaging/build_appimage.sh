@@ -6,6 +6,8 @@ set -euo pipefail
 ffmpeg_dir=$(realpath "$1")
 cd "$(dirname "$0")/.."
 cargo build --release --locked -p discmaster -p discmaster-gui
+# The virtual test drive must never reach users.
+if grep -qa DISCMASTER_FAKE_DRIVE target/release/discmaster target/release/discmaster-gui; then echo "built with the fake-drive feature" >&2; exit 1; fi
 
 app=target/dist/DiscMaster.AppDir
 rm -rf "$app"

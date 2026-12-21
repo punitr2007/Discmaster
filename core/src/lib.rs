@@ -9,11 +9,14 @@ pub mod cue;
 pub mod drives;
 pub mod dvd;
 pub mod error;
+#[cfg(feature = "fake-drive")]
+pub mod fake_drive;
 pub mod ffmpeg;
 pub mod job;
 pub mod launcher;
 #[cfg(not(windows))]
 mod raw_cd;
+mod raw_track;
 pub mod rip;
 pub mod sector;
 pub mod toc;

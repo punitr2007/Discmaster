@@ -12,5 +12,12 @@ ctrlc = "3.5.4"
 discmaster-core = { path = "../core" }
 serde_json = "1.0.157"
 
+[features]
+# A pretend drive for testing without hardware; never enabled in releases.
+fake-drive = ["discmaster-core/fake-drive"]
+
 [lints]
 workspace = true
+
+[dev-dependencies]
+discmaster-core = { path = "../core", features = ["fake-drive"] }

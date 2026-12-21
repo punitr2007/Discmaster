@@ -18,8 +18,16 @@ pub struct Drive {
     pub blocks: u64,
 }
 
-#[cfg(not(windows))]
 pub fn list() -> Vec<Drive> {
+    #[allow(unused_mut)]
+    let mut drives = real();
+    #[cfg(feature = "fake-drive")]
+    drives.extend(crate::fake_drive::from_env());
+    drives
+}
+
+#[cfg(not(windows))]
+fn real() -> Vec<Drive> {
     let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
     let mut names: Vec<String> = std::fs::read_dir("/sys/block")
         .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("sr")).collect())
@@ -47,6 +55,10 @@ pub fn list() -> Vec<Drive> {
 #[cfg(not(windows))]
 pub fn mount(device: &str) -> crate::Result<()> {
     use crate::error::IoAt;
+    #[cfg(feature = "fake-drive")]
+    if let Some(result) = crate::fake_drive::mount(device) {
+        return Ok(result?);
+    }
     let tool = "udisksctl";
     let out = crate::ffmpeg::command(tool)
         .args(["mount", "--no-user-interaction", "-b", device])
@@ -82,7 +94,7 @@ fn mount_point(mounts: &str, device: &str) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-pub fn list() -> Vec<Drive> {
+fn real() -> Vec<Drive> {
     crate::win::cdrom_roots()
         .into_iter()
         .map(|root| {
