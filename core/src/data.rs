@@ -64,6 +64,10 @@ fn open(device: &str) -> io::Result<Box<dyn Source>> {
 
 /// `uncached`: every read comes from the disc, never from memory (O_DIRECT, FILE_FLAG_NO_BUFFERING).
 /// Such reads need offsets, lengths and buffers aligned to 4096 bytes.
+pub(crate) fn open_for_files(device: &str) -> io::Result<Box<dyn Source>> {
+    open(device)
+}
+
 pub(crate) fn open_uncached(device: &str) -> io::Result<Box<dyn Source>> {
     open_with(device, true)
 }

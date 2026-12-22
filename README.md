@@ -47,7 +47,7 @@ The program is not code-signed yet, so Windows SmartScreen may warn you. Choose 
 | Raw Video CD image, or a `.DAT` copied from a disc | One repaired video |
 | A video that stutters or drifts out of sync | A repaired copy |
 
-**Advanced tools** in the window also split images, convert TOC to CUE, join videos, extract audio, inspect files, time how fast your drive reads a disc, draw a map of the disc showing where data sits and which parts are worn or unreadable, and show the full log.
+**Advanced tools** in the window also split images, convert TOC to CUE, join videos, extract audio, inspect files, time how fast your drive reads a disc, draw a map of the disc showing where data sits and which parts are worn or unreadable, show what takes up space on a disc or ISO as a sunburst, and show the full log.
 
 ## Why it is different
 
@@ -96,6 +96,7 @@ discmaster rip D: --type cd --format flac -o Music
 discmaster rip D: --type data -o Backups                # any disc, as an ISO image
 discmaster speed D:                                    # how fast the drive reads this disc
 discmaster map D: --scan                               # where data sits, and which parts are worn
+discmaster files setup.iso                             # biggest folders and files, on a disc or in an ISO
 discmaster eject D:
 discmaster split album.cue -o tracks
 discmaster xa track1.bin track2.bin -o movie.mp4

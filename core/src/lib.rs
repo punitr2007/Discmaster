@@ -13,6 +13,7 @@ pub mod error;
 #[cfg(feature = "fake-drive")]
 pub mod fake_drive;
 pub mod ffmpeg;
+pub mod files;
 pub mod job;
 pub mod launcher;
 pub mod map;

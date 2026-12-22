@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use std::sync::{Arc, Mutex};
 
+use discmaster_core::files::{self, Node};
 use discmaster_core::map::{self, DiscMap, Scan};
 use discmaster_core::{convert, cue, data, ffmpeg, toc};
 
@@ -23,6 +24,7 @@ pub enum Tab {
     Inspector,
     Speed,
     Map,
+    Files,
     Log,
 }
 
@@ -45,6 +47,9 @@ pub struct DiscState {
 #[derive(Default)]
 pub struct Advanced {
     pub disc: Arc<Mutex<DiscState>>,
+    /// The file tree shown in the Disc files tab, and the folder opened in it.
+    pub files: Arc<Mutex<Option<(String, Node)>>>,
+    pub files_zoom: Vec<usize>,
     pub tab: Tab,
     convert: Convert,
     clips: Vec<PathBuf>,
@@ -66,6 +71,7 @@ impl App {
                 (Tab::Inspector, "Inspect file"),
                 (Tab::Speed, "Drive speed"),
                 (Tab::Map, "Disc map"),
+                (Tab::Files, "Disc files"),
                 (Tab::Log, "Log"),
             ] {
                 ui.selectable_value(&mut self.adv.tab, tab, name);
@@ -78,6 +84,7 @@ impl App {
             Tab::Inspector => self.inspector_ui(ui),
             Tab::Speed => self.speed_ui(ui),
             Tab::Map => self.map_ui(ui),
+            Tab::Files => self.files_ui(ui),
             tab => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.add_enabled_ui(idle, |ui| match tab {
@@ -281,6 +288,58 @@ impl App {
                 ui.weak("Shows where the data sits on the disc, and after a health scan, which parts read slowly or not at all.");
             }
         }
+    }
+
+    pub(crate) fn read_files(&mut self, source: String, title: String) {
+        let slot = self.adv.files.clone();
+        self.adv.files_zoom.clear();
+        self.start("Reading the file list", PathBuf::new(), false, move |_| {
+            let tree = files::tree(&source)?;
+            if let Ok(mut s) = slot.lock() {
+                *s = Some((title, tree));
+            }
+            Ok(Vec::new())
+        });
+    }
+
+    fn files_ui(&mut self, ui: &mut Ui) {
+        let idle = self.running.is_none();
+        ui.horizontal_wrapped(|ui| {
+            if let Some(drive) = self.selected_drive() {
+                let (device, name) = (drive.device.clone(), drive.name.clone());
+                if ui.add_enabled(idle, egui::Button::new(format!("Read files on {name}"))).clicked() {
+                    self.read_files(device, name);
+                }
+            }
+            if ui.add_enabled(idle, egui::Button::new("Open an ISO file…")).clicked() {
+                self.pick_files(&["iso"], |app, mut p| {
+                    let path = p.remove(0);
+                    let title = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    app.read_files(path.to_string_lossy().into_owned(), title);
+                });
+            }
+        });
+        let tree = self.adv.files.lock().ok().and_then(|t| t.clone());
+        let Some((title, tree)) = tree else {
+            ui.weak("Shows what takes up space on a data disc or ISO image: folders in the middle, their contents further out.");
+            return;
+        };
+        // Where we are, with a way back up.
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!self.adv.files_zoom.is_empty(), egui::Button::new("Up")).clicked() {
+                self.adv.files_zoom.pop();
+            }
+            let mut node = &tree;
+            let mut path = vec![title.clone()];
+            for &i in &self.adv.files_zoom {
+                node = &node.children[i];
+                path.push(node.name.clone());
+            }
+            ui.label(path.join(" / "));
+            ui.weak(format!("{} files, {}", node.count_files(), crate::sunburst::size_text(node.size)));
+        });
+        ui.weak("Hover to see a name and size. Click a folder to open it; click the centre to go back.");
+        crate::sunburst::show(ui, &tree, &mut self.adv.files_zoom);
     }
 
     fn speed_ui(&mut self, ui: &mut Ui) {
