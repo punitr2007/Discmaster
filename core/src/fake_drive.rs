@@ -5,6 +5,7 @@
 //! - `disc.cue` + `disc.bin`: the raw sectors (one BIN, 2352 bytes per sector). Leave out for a DVD.
 //! - `files/`: what the operating system shows when the disc is mounted.
 //! - `not-mounted`: if this file exists, the disc must be mounted first.
+//!   Mounting also makes every folder under `files/` readable, as `dmode=0555` does for a real disc.
 //! - `faults`: one problem per line: `bad SECTOR`, `flaky SECTOR TIMES` or `removed-at SECTOR`.
 //!
 //! The device name is `fake:FOLDER`. The fake answers at the lowest level (SCSI commands on Linux,
@@ -67,11 +68,40 @@ pub(crate) fn from_env() -> Option<Drive> {
 #[cfg(not(windows))]
 pub(crate) fn mount(device: &str) -> Option<io::Result<()>> {
     let dir = Path::new(device.strip_prefix(PREFIX)?);
-    Some(if dir.join("files").is_dir() {
-        std::fs::remove_file(dir.join("not-mounted"))
-    } else {
-        Err(io::Error::other("no file system on this disc"))
-    })
+    let files = dir.join("files");
+    if !files.is_dir() {
+        return Some(Err(io::Error::other("no file system on this disc")));
+    }
+    let result = match std::fs::remove_file(dir.join("not-mounted")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => readable_dirs(&files),
+    };
+    Some(result)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn remount(device: &str) -> Option<io::Result<PathBuf>> {
+    let result = mount(device)?.and_then(|()| {
+        let dir = Path::new(device.strip_prefix(PREFIX).unwrap_or_default());
+        drive(dir).mount.ok_or_else(|| io::Error::other("not mounted"))
+    });
+    Some(result)
+}
+
+#[cfg(not(windows))]
+fn readable_dirs(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555))?;
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            readable_dirs(&path)?;
+        }
+    }
+    Ok(())
 }
 
 impl FakeDrive {

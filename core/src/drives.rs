@@ -54,16 +54,38 @@ fn real() -> Vec<Drive> {
 /// Mount the disc in `device` for the current user (many desktops do not auto-mount).
 #[cfg(not(windows))]
 pub fn mount(device: &str) -> crate::Result<()> {
-    use crate::error::IoAt;
     #[cfg(feature = "fake-drive")]
     if let Some(result) = crate::fake_drive::mount(device) {
         return Ok(result?);
     }
+    // Discs burnt on Windows often store permissions that lock their own folders; these override them.
+    // A system whose udisks forbids the options still gets a plain mount.
+    udisks(&["mount", "--no-user-interaction", "-b", device, "-o", "dmode=0555,mode=0444"])
+        .or_else(|_| udisks(&["mount", "--no-user-interaction", "-b", device]))
+}
+
+/// Mount the disc again with readable permissions, e.g. after the desktop mounted it without them.
+/// Returns the new mount point.
+#[cfg(not(windows))]
+pub fn remount(device: &str) -> crate::Result<PathBuf> {
+    #[cfg(feature = "fake-drive")]
+    if let Some(result) = crate::fake_drive::remount(device) {
+        return Ok(result?);
+    }
+    udisks(&["unmount", "--no-user-interaction", "-b", device])?;
+    mount(device)?;
+    list()
+        .into_iter()
+        .find(|d| d.device == device)
+        .and_then(|d| d.mount)
+        .ok_or_else(|| crate::Error::Parse(format!("{device} did not come back after mounting it again.")))
+}
+
+#[cfg(not(windows))]
+fn udisks(args: &[&str]) -> crate::Result<()> {
+    use crate::error::IoAt;
     let tool = "udisksctl";
-    let out = crate::ffmpeg::command(tool)
-        .args(["mount", "--no-user-interaction", "-b", device])
-        .output()
-        .at(std::path::Path::new(tool))?;
+    let out = crate::ffmpeg::command(tool).args(args).output().at(std::path::Path::new(tool))?;
     if out.status.success() {
         return Ok(());
     }
