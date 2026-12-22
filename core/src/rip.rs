@@ -66,15 +66,34 @@ pub fn rip_disc(
     job: &Job,
 ) -> Result<Vec<PathBuf>> {
     job.log(format!("Disc: {}", kind.label()));
-    let mount = || mount.ok_or_else(|| Error::Parse("The disc is not mounted. Open it in your file manager first.".into()));
-    match kind {
-        DiscKind::Vcd => rip_vcd(mount()?, device, out_dir, video, job),
-        DiscKind::Dvd => rip_dvd(mount()?, out_dir, job),
-        DiscKind::AudioCd => {
-            let device = device.ok_or_else(|| Error::Parse("An Audio CD needs a drive, not a folder.".into()))?;
-            cdda::rip(device, out_dir, audio, job)
+    let rip = |mount: Option<&Path>| {
+        let mount = || mount.ok_or_else(|| Error::Parse("The disc is not mounted. Open it in your file manager first.".into()));
+        match kind {
+            DiscKind::Vcd => rip_vcd(mount()?, device, out_dir, video, job),
+            DiscKind::Dvd => rip_dvd(mount()?, out_dir, job),
+            DiscKind::AudioCd => {
+                let device = device.ok_or_else(|| Error::Parse("An Audio CD needs a drive, not a folder.".into()))?;
+                cdda::rip(device, out_dir, audio, job)
+            }
         }
+    };
+    let result = rip(mount);
+    #[cfg(not(windows))]
+    if let (Err(Error::Io { source, .. }), Some(device)) = (&result, device)
+        && source.kind() == std::io::ErrorKind::PermissionDenied
+        && kind != DiscKind::AudioCd
+    {
+        // The disc's own stored permissions lock its folders, common on discs burnt on Windows.
+        job.log("[WARNING] This disc's file permissions block reading. Mounting it again with readable permissions.");
+        let mount = crate::drives::remount(device).map_err(|e| {
+            Error::Parse(format!(
+                "This disc's file permissions block reading, and mounting it again failed: {e}\n\
+                 Try: udisksctl unmount -b {device} && udisksctl mount -b {device} -o dmode=0555,mode=0444"
+            ))
+        })?;
+        return rip(Some(&mount));
     }
+    result
 }
 
 /// Recover a single file: disc images are split into tracks, videos get their timestamps repaired.

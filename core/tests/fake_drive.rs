@@ -120,3 +120,26 @@ fn copy_protected_dvd_is_refused() {
     std::fs::write(video_ts.join("VTS_01_1.VOB"), pack).unwrap();
     assert!(matches!(rip(&d, AudioFormat::Mp3).0, Err(Error::EncryptedDvd)));
 }
+
+/// Discs burnt on Windows often lock their own folders (`dr--r--r--`); Linux then refuses every file.
+#[cfg(unix)]
+#[test]
+fn locked_disc_folders_are_remounted_readable() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = fake::temp_dir("fake-locked");
+    let video_ts = d.join("files/VIDEO_TS");
+    std::fs::create_dir_all(&video_ts).unwrap();
+    let mut pack = vec![0u8; 2048];
+    pack[..14].copy_from_slice(&[0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xC3, 0xF8]);
+    pack[14..21].copy_from_slice(&[0, 0, 1, 0xE0, 0x07, 0xEC, 0x90]); // scrambled: the rip stops right after reading it
+    std::fs::write(video_ts.join("VTS_01_1.VOB"), pack).unwrap();
+    std::fs::set_permissions(&video_ts, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::File::open(video_ts.join("VTS_01_1.VOB")).is_ok() {
+        return; // running as root, which ignores permissions
+    }
+
+    let (r, log) = rip(&d, AudioFormat::Mp3);
+    assert!(matches!(r, Err(Error::EncryptedDvd)), "the VOB was read after remounting: {r:?}");
+    assert!(log.iter().any(|l| l.contains("Mounting it again")), "{log:?}");
+    assert_eq!(std::fs::metadata(&video_ts).unwrap().permissions().mode() & 0o777, 0o555);
+}
