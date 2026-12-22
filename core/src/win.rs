@@ -12,6 +12,7 @@ const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
 const OPEN_EXISTING: u32 = 3;
 pub const DRIVE_CDROM: u32 = 5;
+const IOCTL_STORAGE_EJECT_MEDIA: u32 = 0x002D_4808;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -91,6 +92,11 @@ impl Drop for Device {
         // SAFETY: the handle came from CreateFileW and is closed exactly once.
         unsafe { CloseHandle(self.0) };
     }
+}
+
+/// Open the tray of `drive` (`D:`).
+pub fn eject(drive: &str) -> io::Result<()> {
+    Device::open(drive)?.ioctl(IOCTL_STORAGE_EJECT_MEDIA, &[], &mut []).map(|_| ())
 }
 
 /// Drive roots such as `D:\` whose type is CD-ROM.

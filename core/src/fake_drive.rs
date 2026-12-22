@@ -6,6 +6,7 @@
 //! - `files/`: what the operating system shows when the disc is mounted.
 //! - `not-mounted`: if this file exists, the disc must be mounted first.
 //!   Mounting also makes every folder under `files/` readable, as `dmode=0555` does for a real disc.
+//! - `ejected`: if this file exists, the tray is open and there is no disc.
 //! - `faults`: one problem per line: `bad SECTOR`, `flaky SECTOR TIMES` or `removed-at SECTOR`.
 //!
 //! The device name is `fake:FOLDER`. The fake answers at the lowest level (SCSI commands on Linux,
@@ -49,9 +50,10 @@ pub fn is_fake(device: &str) -> bool {
 /// The drive holding the fake disc in `dir`, as [`crate::drives::list`] reports it.
 pub fn drive(dir: &Path) -> Drive {
     let files = dir.join("files");
-    let mount = (files.is_dir() && !dir.join("not-mounted").exists()).then_some(files);
+    let ejected = dir.join("ejected").exists();
+    let mount = (files.is_dir() && !dir.join("not-mounted").exists() && !ejected).then_some(files);
     let label = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-    let blocks = std::fs::metadata(dir.join("disc.bin")).map_or(1, |m| m.len() / 512);
+    let blocks = if ejected { 0 } else { std::fs::metadata(dir.join("disc.bin")).map_or(1, |m| m.len() / 512) };
     Drive {
         device: format!("{PREFIX}{}", dir.display()),
         name: "Fake drive".into(),
@@ -77,6 +79,11 @@ pub(crate) fn mount(device: &str) -> Option<io::Result<()>> {
         _ => readable_dirs(&files),
     };
     Some(result)
+}
+
+pub(crate) fn eject(device: &str) -> Option<io::Result<()>> {
+    let dir = Path::new(device.strip_prefix(PREFIX)?);
+    Some(std::fs::write(dir.join("ejected"), ""))
 }
 
 #[cfg(not(windows))]
@@ -111,6 +118,9 @@ impl FakeDrive {
     }
 
     fn load(dir: &Path) -> io::Result<Self> {
+        if dir.join("ejected").exists() {
+            return Err(io::Error::other("no disc in the drive"));
+        }
         let sheet = std::fs::read_to_string(dir.join("disc.cue"))?;
         let tracks = cue::parse(&sheet).map_err(io::Error::other)?;
         let mut drive = Self {
