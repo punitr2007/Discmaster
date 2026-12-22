@@ -47,7 +47,7 @@ The program is not code-signed yet, so Windows SmartScreen may warn you. Choose 
 | Raw Video CD image, or a `.DAT` copied from a disc | One repaired video |
 | A video that stutters or drifts out of sync | A repaired copy |
 
-**Advanced tools** in the window also split images, convert TOC to CUE, join videos, extract audio and inspect files, and show the full log.
+**Advanced tools** in the window also split images, convert TOC to CUE, join videos, extract audio, inspect files, time how fast your drive reads a disc, and show the full log.
 
 ## Why it is different
 
@@ -94,6 +94,7 @@ discmaster drives
 discmaster rip /dev/sr0 -o ~/Videos/wedding            # finds the disc type itself
 discmaster rip D: --type cd --format flac -o Music
 discmaster rip D: --type data -o Backups                # any disc, as an ISO image
+discmaster speed D:                                    # how fast the drive reads this disc
 discmaster eject D:
 discmaster split album.cue -o tracks
 discmaster xa track1.bin track2.bin -o movie.mp4

@@ -191,3 +191,23 @@ fn data_disc_damage_and_removal() {
     assert!(rip(&d, AudioFormat::Mp3).0.is_err(), "a pulled disc is an error, not a zero-filled ISO");
     assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 0, "no partial file is left");
 }
+
+#[test]
+fn speed_test_times_three_zones_and_explains_audio_cds() {
+    let d = fake::temp_dir("fake-speed");
+    let big: Vec<u8> = (0..20 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    fake::data_disc(&d, &big).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let job = Job::new(tx, Arc::default());
+    let device = fake::drive(&d).device;
+    let speeds = discmaster_core::data::speed_test(&device, &job).unwrap();
+    assert_eq!(speeds.iter().map(|s| s.zone).collect::<Vec<_>>(), ["Inner edge", "Middle", "Outer edge"]);
+    assert!(speeds.iter().all(|s| s.bytes_per_sec > 0.0 && s.times > 0.0));
+    let logged = rx.try_iter().filter(|e| matches!(e, ProgressEvent::Log { line } if line.contains("x CD,"))).count();
+    assert_eq!(logged, 3);
+
+    let a = fake::temp_dir("fake-speed-audio");
+    fake::audio_cd(&a, &[pcm(90, 1)]).unwrap();
+    let err = discmaster_core::data::speed_test(&fake::drive(&a).device, &job).unwrap_err().to_string();
+    assert!(err.contains("no data sectors") || err.contains("too small"), "{err}");
+}

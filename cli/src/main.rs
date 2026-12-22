@@ -10,7 +10,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use discmaster_core::convert::{self, AudioFormat, VideoPreset};
 use discmaster_core::rip::{self, DiscKind};
-use discmaster_core::{Error, Job, ProgressEvent, Result, cue, drives, ffmpeg, launcher, toc};
+use discmaster_core::{Error, Job, ProgressEvent, Result, cue, data, drives, ffmpeg, launcher, toc};
 
 /// Rip and recover Video CD, DVD and Audio CD. Existing output files are overwritten.
 #[derive(Parser)]
@@ -98,6 +98,8 @@ enum Cmd {
     Install,
     /// Open the drive tray (on Linux the disc is unmounted first).
     Eject { drive: String },
+    /// Time how fast the drive reads the disc in it (data CDs and DVDs).
+    Speed { drive: String },
     /// Show ffprobe stream information as JSON.
     Probe { file: PathBuf },
 }
@@ -248,6 +250,10 @@ fn main() -> anyhow::Result<ExitCode> {
                 }
             }
             ExitCode::SUCCESS
+        }
+        Cmd::Speed { drive } => {
+            let device = resolve_drive(&drive).1.unwrap_or(drive);
+            run_job(json, &cancel, move |j| data::speed_test(&device, j).map(|_| Vec::new()))
         }
         Cmd::Eject { drive } => {
             drives::eject(&resolve_drive(&drive).1.unwrap_or(drive))?;
