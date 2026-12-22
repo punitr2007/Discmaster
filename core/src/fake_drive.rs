@@ -88,6 +88,7 @@ pub(crate) fn remount(device: &str) -> Option<io::Result<PathBuf>> {
     Some(result)
 }
 
+#[cfg(not(windows))]
 fn readable_dirs(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
