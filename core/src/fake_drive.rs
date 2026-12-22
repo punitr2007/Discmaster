@@ -144,7 +144,10 @@ pub(crate) fn open_data(device: &str) -> Option<io::Result<FakeData>> {
             return Err(io::Error::other("no disc in the drive"));
         }
         let (bad, _, removed_at) = faults(dir)?;
-        Ok(FakeData { iso: std::fs::read(dir.join("disc.iso"))?, bad, removed_at })
+        // A disc without `disc.iso` (an Audio CD) opens like a real one but has no data sectors to read.
+        let iso = std::fs::read(dir.join("disc.iso"))
+            .or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(Vec::new()) } else { Err(e) })?;
+        Ok(FakeData { iso, bad, removed_at })
     };
     Some(load())
 }

@@ -59,15 +59,99 @@ impl Source for Drive {
 }
 
 fn open(device: &str) -> io::Result<Box<dyn Source>> {
+    open_with(device, false)
+}
+
+/// `uncached`: every read comes from the disc, never from memory (O_DIRECT, FILE_FLAG_NO_BUFFERING).
+/// Such reads need offsets, lengths and buffers aligned to 4096 bytes.
+fn open_with(device: &str, uncached: bool) -> io::Result<Box<dyn Source>> {
     #[cfg(feature = "fake-drive")]
     if let Some(fake) = crate::fake_drive::open_data(device) {
         return Ok(Box::new(fake?));
     }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
     #[cfg(windows)]
-    let drive = Drive { file: File::open(format!(r"\\.\{}", device.trim_end_matches('\\')))?, device: device.into() };
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        if uncached {
+            options.custom_flags(0x2000_0000); // FILE_FLAG_NO_BUFFERING
+        }
+        let file = options.open(format!(r"\\.\{}", device.trim_end_matches('\\')))?;
+        Ok(Box::new(Drive { file, device: device.into() }))
+    }
     #[cfg(not(windows))]
-    let drive = Drive { file: File::open(device)? };
-    Ok(Box::new(drive))
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // shortcut: O_DIRECT differs by CPU; these are Linux's x86 and ARM values, check others if added
+        const O_DIRECT: i32 = if cfg!(target_arch = "aarch64") { 0o200000 } else { 0o40000 };
+        if uncached {
+            options.custom_flags(O_DIRECT);
+        }
+        Ok(Box::new(Drive { file: options.open(device)? }))
+    }
+}
+
+/// Reading speed in one part of the disc.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Speed {
+    pub zone: &'static str,
+    pub bytes_per_sec: f64,
+    /// Multiple of the 1x speed of the disc type: 150 KiB/s for CDs, 1.385 MB/s for DVDs.
+    pub times: f64,
+}
+
+/// Time reading about 32 MB at the inner edge, middle and outer edge of the disc in `device`,
+/// after up to 5 seconds of untimed reading so the drive is at full speed.
+/// Discs spin at a constant speed, so the outer edge reads fastest.
+pub fn speed_test(device: &str, job: &Job) -> Result<Vec<Speed>> {
+    const STEP: usize = 1 << 20;
+    let path = Path::new(device);
+    let no_data = |_| {
+        Error::Parse(
+            "This disc has no data sectors to time. The speed test works with data CDs and DVDs, including DVD movies.".into(),
+        )
+    };
+    let src = open_with(device, true).at(path)?;
+    let size = src.size().at(path)?;
+    if size < 8 * STEP as u64 {
+        return Err(Error::Parse("This disc is too small to time.".into()));
+    }
+    let (unit, kind) = if size > 900_000_000 { (1_385_000.0, "DVD") } else { (153_600.0, "CD") };
+    let steps = (size / 4 / STEP as u64).min(32);
+    let last = size / STEP as u64 - steps - 1;
+
+    let mut raw = vec![0u8; STEP + 4096];
+    let at = raw.as_ptr().align_offset(4096);
+    let buf = &mut raw[at..at + STEP];
+
+    // Drives start slowly and speed up only after a few seconds of steady reading.
+    job.stage("Spinning up", 1, 4);
+    let (warm, t0) = (steps.min(last / 2), Instant::now());
+    let mut spun = 0;
+    while spun < warm && t0.elapsed().as_secs() < 5 {
+        job.check()?;
+        src.read_at(buf, spun * STEP as u64).map_err(no_data)?;
+        spun += 1;
+    }
+    let zones = [("Inner edge", spun), ("Middle", last / 2), ("Outer edge", last)];
+    let mut results = Vec::new();
+    for (i, (zone, first)) in zones.into_iter().enumerate() {
+        job.stage(zone, i + 2, zones.len() + 1);
+        src.read_at(buf, first * STEP as u64).map_err(no_data)?; // move the laser there before timing
+        let t0 = Instant::now();
+        for k in 1..=steps {
+            job.check()?;
+            src.read_at(buf, (first + k) * STEP as u64).map_err(no_data)?;
+            #[allow(clippy::cast_precision_loss)]
+            job.percent(k as f32 * 100.0 / steps as f32, None);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let rate = (steps * STEP as u64) as f64 / t0.elapsed().as_secs_f64().max(1e-6);
+        job.log(format!("{zone}: {:.1}x {kind}, {:.2} MB/s", rate / unit, rate / 1e6));
+        results.push(Speed { zone, bytes_per_sec: rate, times: rate / unit });
+    }
+    Ok(results)
 }
 
 /// What sectors 16 and 17 say about the disc.

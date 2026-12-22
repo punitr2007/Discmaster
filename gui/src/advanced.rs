@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use discmaster_core::{convert, cue, ffmpeg, toc};
+use discmaster_core::{convert, cue, data, ffmpeg, toc};
+
+const SPEED_JOB: &str = "Testing reading speed";
 use eframe::egui::{self, Ui};
 use serde_json::Value;
 
@@ -16,6 +18,7 @@ pub enum Tab {
     Stitch,
     Audio,
     Inspector,
+    Speed,
     Log,
 }
 
@@ -49,6 +52,7 @@ impl App {
                 (Tab::Stitch, "Join videos"),
                 (Tab::Audio, "Extract audio"),
                 (Tab::Inspector, "Inspect file"),
+                (Tab::Speed, "Drive speed"),
                 (Tab::Log, "Log"),
             ] {
                 ui.selectable_value(&mut self.adv.tab, tab, name);
@@ -59,6 +63,7 @@ impl App {
         match self.adv.tab {
             Tab::Log => self.log_ui(ui),
             Tab::Inspector => self.inspector_ui(ui),
+            Tab::Speed => self.speed_ui(ui),
             tab => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.add_enabled_ui(idle, |ui| match tab {
@@ -204,6 +209,28 @@ impl App {
             }
         });
         ui.weak("Folder results go into a new \"Extracted audio\" folder inside it.");
+    }
+
+    fn speed_ui(&mut self, ui: &mut Ui) {
+        ui.label("Times reading about 100 MB at the inner edge, the middle and the outer edge of the disc.");
+        ui.weak(
+            "Discs spin at a constant speed, so the outer edge reads fastest. Drives also slow down by themselves \
+             for worn or home-burned discs. Works with data CDs and DVDs, including DVD movies.",
+        );
+        let Some(drive) = self.selected_drive() else {
+            ui.label("No CD/DVD drive found.");
+            return;
+        };
+        ui.label(format!("Drive: {} ({})", drive.name, drive.device));
+        let device = drive.device.clone();
+        if ui.add_enabled(self.running.is_none(), egui::Button::new("Test reading speed")).clicked() {
+            self.start(SPEED_JOB, PathBuf::new(), false, move |j| data::speed_test(&device, j).map(|_| Vec::new()));
+        }
+        // Results are the lines the last test logged.
+        let start = self.log.iter().rposition(|l| l.strip_prefix("── ") == Some(SPEED_JOB));
+        for line in start.map_or(&[][..], |i| &self.log[i + 1..]).iter().filter(|l| l.contains("MB/s")) {
+            ui.strong(line);
+        }
     }
 
     fn inspector_ui(&mut self, ui: &mut Ui) {

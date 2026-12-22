@@ -348,6 +348,11 @@ impl App {
         self.show_advanced = false;
     }
 
+    /// The drive chosen on the main screen.
+    pub fn selected_drive(&self) -> Option<&Drive> {
+        self.drives.get(self.drive_idx).map(|d| &d.drive)
+    }
+
     fn source(&self) -> Option<Source> {
         if let Some(p) = &self.picked {
             let dir = p.path.is_dir();
