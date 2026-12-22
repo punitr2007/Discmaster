@@ -145,9 +145,8 @@ impl From<Audio> for AudioFormat {
 /// (mount point, device) for a drive argument.
 fn resolve_drive(arg: &str) -> (Option<PathBuf>, Option<String>) {
     let same = |s: &str| s.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(arg.trim_end_matches(['\\', '/']));
-    let known = drives::list()
-        .into_iter()
-        .find(|d| same(&d.device) || d.mount.as_ref().is_some_and(|m| same(&m.to_string_lossy())));
+    let known =
+        drives::list().into_iter().find(|d| same(&d.device) || d.mount.as_ref().is_some_and(|m| same(&m.to_string_lossy())));
     match known {
         Some(d) => (d.mount, Some(d.device)),
         None if Path::new(arg).is_dir() => (Some(arg.into()), None),
@@ -257,9 +256,7 @@ fn main() -> anyhow::Result<ExitCode> {
             run_job(json, &cancel, move |j| rip_cmd(&drive, kind, video, format, &out, j))
         }
         Cmd::Split { cue, out, raw } => run_job(json, &cancel, move |j| cue::split(&cue, &out, !raw, j)),
-        Cmd::Toc2cue { toc, out } => {
-            run_job(json, &cancel, move |j| Ok(vec![toc::convert(&toc, out.as_deref(), j)?]))
-        }
+        Cmd::Toc2cue { toc, out } => run_job(json, &cancel, move |j| Ok(vec![toc::convert(&toc, out.as_deref(), j)?])),
         Cmd::Xa { inputs, out, video } => run_job(json, &cancel, move |j| {
             convert::xa_to_video(&inputs, &out, video.into(), j)?;
             Ok(vec![out])

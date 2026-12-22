@@ -85,7 +85,11 @@ fn a_result_that_is_cut_short_is_kept_with_a_warning() {
     let out = d.join("joined.mpg");
     let (tx, rx) = mpsc::channel();
     let j = Job::new(tx, Arc::default());
-    let warnings = || rx.try_iter().filter(|e| matches!(e, ProgressEvent::Log { line } if line.contains("[WARNING] The source could not be read"))).count();
+    let warnings = || {
+        rx.try_iter()
+            .filter(|e| matches!(e, ProgressEvent::Log { line } if line.contains("[WARNING] The source could not be read")))
+            .count()
+    };
     convert::stitch(&[a.clone(), d.join("missing.mpg")], &out, false, &j).unwrap();
     assert!(out.exists());
     assert_eq!(warnings(), 1);
@@ -107,7 +111,8 @@ fn a_damaged_picture_size_keeps_sound_and_picture_together() {
     std::fs::write(&src, mpeg).unwrap();
     convert::fix_video(&src, &out, VideoPreset::Mp4, &job().0).unwrap();
     let p = ffmpeg::probe(&out).unwrap();
-    let secs: Vec<f64> = p["streams"].as_array().unwrap().iter().map(|s| s["duration"].as_str().unwrap().parse().unwrap()).collect();
+    let secs: Vec<f64> =
+        p["streams"].as_array().unwrap().iter().map(|s| s["duration"].as_str().unwrap().parse().unwrap()).collect();
     assert!((secs[0] - secs[1]).abs() < 0.5, "video and audio last {secs:?} s");
     assert_eq!(dims(&out), (352, 240));
 }
@@ -132,7 +137,9 @@ fn xa_image_to_mp4() {
     assert_eq!(dims(&out), (352, 240));
     assert!(!out.with_extension("xa-part.mpg").exists(), "temp stream must be cleaned up");
 
-    let ripped = rip::rip_disc(DiscKind::Vcd, Some(&d.join("disc")), None, &d.join("out"), VideoPreset::Mp4, AudioFormat::Mp3, &j).unwrap();
+    let ripped =
+        rip::rip_disc(DiscKind::Vcd, Some(&d.join("disc")), None, &d.join("out"), VideoPreset::Mp4, AudioFormat::Mp3, &j)
+            .unwrap();
     assert_eq!(std::fs::read(&ripped[0]).unwrap(), std::fs::read(&out).unwrap(), "a .DAT and a raw image give the same video");
 }
 

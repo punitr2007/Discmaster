@@ -31,8 +31,20 @@ impl VideoPreset {
     fn codec_args(self, source: &Path) -> Vec<String> {
         let a: &[&str] = match self {
             VideoPreset::Mp4 => &[
-                "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "22",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
             ],
             VideoPreset::Mpeg1 => &["-q:v", "3", "-c:a", "mp2", "-b:a", "224k", "-ar", "44100"],
         };
@@ -127,10 +139,15 @@ pub(crate) fn extract_xa(src: &Path, out: &mut impl Write, job: &Job) -> Result<
     let len = input.metadata().at(src)?.len();
     let sectors = u32::try_from(len.saturating_sub(offset) / SECTOR_SIZE as u64)
         .map_err(|_| Error::Parse(format!("{} is too large for a disc image.", src.display())))?;
-    let mut track = RawTrack::new(0, sectors, 26, Box::new(move |first, _, buf| {
-        input.seek(SeekFrom::Start(offset + u64::from(first) * SECTOR_SIZE as u64))?;
-        Ok(input.read_exact(buf)?)
-    }));
+    let mut track = RawTrack::new(
+        0,
+        sectors,
+        26,
+        Box::new(move |first, _, buf| {
+            input.seek(SeekFrom::Start(offset + u64::from(first) * SECTOR_SIZE as u64))?;
+            Ok(input.read_exact(buf)?)
+        }),
+    );
     let written = sector::extract_mpeg(&mut track, out, sectors.into(), job)?;
     if track.bad > 0 {
         let secs = track.bad.div_ceil(75);
@@ -141,7 +158,10 @@ pub(crate) fn extract_xa(src: &Path, out: &mut impl Write, job: &Job) -> Result<
 
 /// `fill` writes an MPEG stream to a temp file and returns its sector count; that becomes `output`.
 pub(crate) fn repair_stream(
-    output: &Path, preset: VideoPreset, job: &Job, encode_stage: (&str, usize, usize),
+    output: &Path,
+    preset: VideoPreset,
+    job: &Job,
+    encode_stage: (&str, usize, usize),
     fill: impl FnOnce(&mut BufWriter<File>) -> Result<u64>,
 ) -> Result<()> {
     let tmp = output.with_extension("xa-part.mpg");
@@ -201,9 +221,7 @@ pub fn extract_audio_batch(dir: &Path, out_dir: &Path, fmt: AudioFormat, job: &J
         .at(dir)?
         .flatten()
         .map(|e| e.path())
-        .filter(|f| {
-            f.extension().is_some_and(|e| MEDIA_EXTS.iter().any(|m| e.eq_ignore_ascii_case(m)))
-        })
+        .filter(|f| f.extension().is_some_and(|e| MEDIA_EXTS.iter().any(|m| e.eq_ignore_ascii_case(m))))
         .collect();
     files.sort();
     if files.is_empty() {
@@ -233,11 +251,13 @@ mod tests {
         }
         let d = crate::fake_drive::temp_dir("scratch-dat");
         let dat = d.join("AVSEQ01.DAT");
-        let mpeg: Vec<u8> = (0..100u8).flat_map(|n| {
-            let mut pack = vec![n; sector::XA_PAYLOAD];
-            pack[..4].copy_from_slice(&sector::MPEG_PACK);
-            pack
-        }).collect();
+        let mpeg: Vec<u8> = (0..100u8)
+            .flat_map(|n| {
+                let mut pack = vec![n; sector::XA_PAYLOAD];
+                pack[..4].copy_from_slice(&sector::MPEG_PACK);
+                pack
+            })
+            .collect();
         std::fs::write(&dat, crate::fake_drive::windows_dat(&crate::fake_drive::xa_sectors(&mpeg))).unwrap();
         let scratch = File::options().read(true).share_mode(7).open(&dat).unwrap();
         for bad in [30u32, 60] {

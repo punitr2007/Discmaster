@@ -15,14 +15,37 @@ pub const DRIVE_CDROM: u32 = 5;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sec: *const c_void, disp: u32, flags: u32, template: Handle) -> Handle;
-    fn DeviceIoControl(h: Handle, code: u32, inb: *const c_void, insz: u32, outb: *mut c_void, outsz: u32, ret: *mut u32, ov: *mut c_void) -> i32;
+    fn CreateFileW(
+        name: *const u16,
+        access: u32,
+        share: u32,
+        sec: *const c_void,
+        disp: u32,
+        flags: u32,
+        template: Handle,
+    ) -> Handle;
+    fn DeviceIoControl(
+        h: Handle,
+        code: u32,
+        inb: *const c_void,
+        insz: u32,
+        outb: *mut c_void,
+        outsz: u32,
+        ret: *mut u32,
+        ov: *mut c_void,
+    ) -> i32;
     fn CloseHandle(h: Handle) -> i32;
     fn GetLogicalDriveStringsW(len: u32, buf: *mut u16) -> u32;
     fn GetDriveTypeW(root: *const u16) -> u32;
     fn GetVolumeInformationW(
-        root: *const u16, name: *mut u16, name_len: u32, serial: *mut u32,
-        max_component: *mut u32, flags: *mut u32, fs_name: *mut u16, fs_len: u32,
+        root: *const u16,
+        name: *mut u16,
+        name_len: u32,
+        serial: *mut u32,
+        max_component: *mut u32,
+        flags: *mut u32,
+        fs_name: *mut u16,
+        fs_len: u32,
     ) -> i32;
 }
 
@@ -49,8 +72,14 @@ impl Device {
         // SAFETY: both buffers are live and correctly sized for the whole (non-overlapped) call.
         let ok = unsafe {
             DeviceIoControl(
-                self.0, code, input.as_ptr().cast(), u32::try_from(input.len()).unwrap_or(0),
-                out.as_mut_ptr().cast(), u32::try_from(out.len()).unwrap_or(u32::MAX), &raw mut ret, null_mut(),
+                self.0,
+                code,
+                input.as_ptr().cast(),
+                u32::try_from(input.len()).unwrap_or(0),
+                out.as_mut_ptr().cast(),
+                u32::try_from(out.len()).unwrap_or(u32::MAX),
+                &raw mut ret,
+                null_mut(),
             )
         };
         if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(ret as usize) }
@@ -84,7 +113,16 @@ pub fn volume_label(root: &str) -> Option<String> {
     let root = wide(root);
     // SAFETY: all out-pointers are null or point to buffers of the stated size.
     let ok = unsafe {
-        GetVolumeInformationW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32, null_mut(), null_mut(), null_mut(), null_mut(), 0)
+        GetVolumeInformationW(
+            root.as_ptr(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            0,
+        )
     };
     (ok != 0).then(|| String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(0)]))
 }

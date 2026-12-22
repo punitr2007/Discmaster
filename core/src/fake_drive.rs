@@ -51,7 +51,13 @@ pub fn drive(dir: &Path) -> Drive {
     let mount = (files.is_dir() && !dir.join("not-mounted").exists()).then_some(files);
     let label = dir.file_name().map(|n| n.to_string_lossy().into_owned());
     let blocks = std::fs::metadata(dir.join("disc.bin")).map_or(1, |m| m.len() / 512);
-    Drive { device: format!("{PREFIX}{}", dir.display()), name: "Fake drive".into(), label: label.filter(|_| mount.is_some()), mount, blocks }
+    Drive {
+        device: format!("{PREFIX}{}", dir.display()),
+        name: "Fake drive".into(),
+        label: label.filter(|_| mount.is_some()),
+        mount,
+        blocks,
+    }
 }
 
 pub(crate) fn from_env() -> Option<Drive> {
@@ -86,7 +92,9 @@ impl FakeDrive {
         };
         for line in std::fs::read_to_string(dir.join("faults")).unwrap_or_default().lines() {
             let words: Vec<&str> = line.split_whitespace().collect();
-            let num = |i: usize| words.get(i).and_then(|w| w.parse().ok()).ok_or_else(|| io::Error::other(format!("bad fault: {line}")));
+            let num = |i: usize| {
+                words.get(i).and_then(|w| w.parse().ok()).ok_or_else(|| io::Error::other(format!("bad fault: {line}")))
+            };
             match words.first() {
                 Some(&"bad") => drop(drive.bad.insert(num(1)?)),
                 Some(&"flaky") => drop(drive.flaky.get_mut().insert(num(1)?, num(2)?)),

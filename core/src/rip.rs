@@ -57,8 +57,13 @@ pub fn detect(mount: Option<&Path>, device: Option<&str>) -> Option<Disc> {
 
 /// Rip a disc of known kind. Video discs need `mount`, Audio CDs need `device`.
 pub fn rip_disc(
-    kind: DiscKind, mount: Option<&Path>, device: Option<&str>, out_dir: &Path,
-    video: VideoPreset, audio: AudioFormat, job: &Job,
+    kind: DiscKind,
+    mount: Option<&Path>,
+    device: Option<&str>,
+    out_dir: &Path,
+    video: VideoPreset,
+    audio: AudioFormat,
+    job: &Job,
 ) -> Result<Vec<PathBuf>> {
     job.log(format!("Disc: {}", kind.label()));
     let mount = || mount.ok_or_else(|| Error::Parse("The disc is not mounted. Open it in your file manager first.".into()));
@@ -182,8 +187,7 @@ fn rip_dvd(mount: &Path, out_dir: &Path, job: &Job) -> Result<Vec<PathBuf>> {
 
     // Concat protocol joins VOBs byte-wise, keeping MPEG-PS timestamps continuous. It runs inside
     // VIDEO_TS with the fixed VOB names, so a '|' in the mount path cannot break the URL.
-    let names: Vec<String> =
-        parts.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+    let names: Vec<String> = parts.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
     let duration = parts.iter().map(|p| ffmpeg::duration(p)).sum::<Option<f64>>();
     let mut args = vec!["-i".into(), format!("concat:{}", names.join("|"))];
     args.extend(["-sn", "-dn"].map(String::from)); // DVD bitmap subtitles cannot go into MP4

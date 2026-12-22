@@ -96,15 +96,20 @@ mod tests {
     #[test]
     fn loses_only_the_bad_sectors() {
         // Sectors 110 and 140 are damaged; any read touching them fails.
-        let mut t = RawTrack::new(100, 200, 26, Box::new(|lba, n, out| {
-            if (lba..lba + n).any(|s| s == 110 || s == 140) {
-                return Err(Fail::Sectors);
-            }
-            for (i, s) in out.chunks_mut(SECTOR_SIZE).enumerate() {
-                s.fill((lba + i as u32) as u8);
-            }
-            Ok(())
-        }));
+        let mut t = RawTrack::new(
+            100,
+            200,
+            26,
+            Box::new(|lba, n, out| {
+                if (lba..lba + n).any(|s| s == 110 || s == 140) {
+                    return Err(Fail::Sectors);
+                }
+                for (i, s) in out.chunks_mut(SECTOR_SIZE).enumerate() {
+                    s.fill((lba + i as u32) as u8);
+                }
+                Ok(())
+            }),
+        );
         let mut all = Vec::new();
         t.read_to_end(&mut all).unwrap();
         assert_eq!((all.len(), t.bad), (100 * SECTOR_SIZE, 2));
@@ -116,9 +121,12 @@ mod tests {
 
     #[test]
     fn removed_disc_is_an_error_not_a_short_file() {
-        let mut t = RawTrack::new(0, 100, 26, Box::new(|lba, _, _| {
-            if lba < 50 { Ok(()) } else { Err(Fail::Drive(io::Error::other("gone"))) }
-        }));
+        let mut t = RawTrack::new(
+            0,
+            100,
+            26,
+            Box::new(|lba, _, _| if lba < 50 { Ok(()) } else { Err(Fail::Drive(io::Error::other("gone"))) }),
+        );
         assert!(t.read_to_end(&mut Vec::new()).is_err());
     }
 }
