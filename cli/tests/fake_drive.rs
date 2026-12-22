@@ -54,10 +54,14 @@ fn drives_cdparanoia_on_linux() {
     let d = fake::temp_dir("cli-cdparanoia");
     let script = d.join("cdparanoia");
     // -Q prints the contents to stderr; -w N FILE writes a track. Track 2 cannot be read.
-    std::fs::write(&script, "#!/bin/sh\ncase \"$*\" in\n\
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ncase \"$*\" in\n\
         *-Q) printf '  1.  80 [00:01.05]  0 [00:00.00]  no no 2\\n  2.  80 [00:01.05]  80 [00:01.05]  no no 2\\n' >&2 ;;\n\
         '-q -d /dev/fake0 -w 1 '*) printf track1 > \"$6\" ;;\n\
-        *) echo 'cannot read track' >&2; exit 1 ;;\nesac\n").unwrap();
+        *) echo 'cannot read track' >&2; exit 1 ;;\nesac\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", d.display(), std::env::var("PATH").unwrap());
     let out = Command::new(env!("CARGO_BIN_EXE_discmaster"))

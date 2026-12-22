@@ -1,9 +1,9 @@
 //! App state, the background job, and Simple mode.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -183,7 +183,10 @@ impl App {
 
     /// Run one job on a worker thread. `folder` is what "Open folder" shows afterwards.
     pub fn start(
-        &mut self, name: &str, folder: PathBuf, own_folder: bool,
+        &mut self,
+        name: &str,
+        folder: PathBuf,
+        own_folder: bool,
         op: impl FnOnce(&Job) -> discmaster_core::Result<Vec<PathBuf>> + Send + 'static,
     ) {
         if self.running.is_some() {
@@ -197,7 +200,16 @@ impl App {
         self.outcome = None;
         self.log.push(format!("── {name}"));
         self.running = Some(Running {
-            rx, cancel, worker, stage: name.into(), step: (1, 1), fraction: 0.0, eta: None, warnings: 0, folder, own_folder,
+            rx,
+            cancel,
+            worker,
+            stage: name.into(),
+            step: (1, 1),
+            fraction: 0.0,
+            eta: None,
+            warnings: 0,
+            folder,
+            own_folder,
         });
     }
 
@@ -287,7 +299,11 @@ impl App {
 
     // ── file dialogs (on a thread, so the window keeps responding) ─────
 
-    fn ask(&mut self, show: impl FnOnce() -> Option<Vec<PathBuf>> + Send + 'static, then: impl FnOnce(&mut App, Vec<PathBuf>) + 'static) {
+    fn ask(
+        &mut self,
+        show: impl FnOnce() -> Option<Vec<PathBuf>> + Send + 'static,
+        then: impl FnOnce(&mut App, Vec<PathBuf>) + 'static,
+    ) {
         let (tx, rx) = mpsc::channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
@@ -300,7 +316,10 @@ impl App {
     pub fn pick_files(&mut self, exts: &[&str], then: impl FnOnce(&mut App, Vec<PathBuf>) + 'static) {
         // Disc files are often upper case and Linux filters are case-sensitive.
         let exts: Vec<String> = exts.iter().flat_map(|e| [(*e).to_string(), e.to_uppercase()]).collect();
-        self.ask(move || rfd::FileDialog::new().add_filter("Supported files", &exts).add_filter("All files", &["*"]).pick_files(), then);
+        self.ask(
+            move || rfd::FileDialog::new().add_filter("Supported files", &exts).add_filter("All files", &["*"]).pick_files(),
+            then,
+        );
     }
 
     pub fn pick_folder(&mut self, then: impl FnOnce(&mut App, PathBuf) + 'static) {
@@ -400,7 +419,8 @@ impl App {
         let ready = src.filter(|s| s.file.is_some() || s.disc.is_some());
         let text = if self.picked.as_ref().is_some_and(|p| !p.path.is_dir()) { "Recover file" } else { "Rip disc" };
         let accent = ui.visuals().selection.bg_fill;
-        let button = egui::Button::new(RichText::new(text).size(18.0).strong().color(ui.visuals().selection.stroke.color)).fill(accent);
+        let button =
+            egui::Button::new(RichText::new(text).size(18.0).strong().color(ui.visuals().selection.stroke.color)).fill(accent);
         let enabled = ready.is_some() && self.running.is_none();
         if ui.add_enabled_ui(enabled, |ui| ui.add_sized([180.0, 44.0], button).clicked()).inner
             && let Some(s) = ready
@@ -621,7 +641,10 @@ fn brief(e: &str) -> String {
 mod tests {
     use super::*;
     use discmaster_core::fake_drive as fake;
-    use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT as _, Queryable as _},
+    };
     use std::time::Instant;
 
     type H = Harness<'static, App>;
@@ -802,10 +825,15 @@ mod tests {
     fn empty_drives_do_not_hide_the_one_with_a_disc() {
         let mut app = App::without_scanner(&Context::default());
         let mut scan = |discs: &[(&str, bool)]| {
-            app.set_drives(discs.iter().map(|&(device, full)| DriveInfo {
-                drive: Drive { device: device.into(), mount: None, name: device.into(), label: None, blocks: 0 },
-                disc: full.then_some(Disc { kind: DiscKind::AudioCd, tracks: 1 }),
-            }).collect());
+            app.set_drives(
+                discs
+                    .iter()
+                    .map(|&(device, full)| DriveInfo {
+                        drive: Drive { device: device.into(), mount: None, name: device.into(), label: None, blocks: 0 },
+                        disc: full.then_some(Disc { kind: DiscKind::AudioCd, tracks: 1 }),
+                    })
+                    .collect(),
+            );
             app.drives.get(app.drive_idx).map(|d| d.drive.device.clone()).unwrap_or_default()
         };
         assert_eq!(scan(&[]), "");
@@ -819,8 +847,16 @@ mod tests {
     fn progress_never_goes_backwards_and_errors_are_brief() {
         let (_tx, rx) = mpsc::channel();
         let mut r = Running {
-            rx, cancel: Arc::default(), worker: std::thread::spawn(|| ()), stage: String::new(), step: (2, 4),
-            fraction: 0.0, eta: None, warnings: 0, folder: PathBuf::new(), own_folder: false,
+            rx,
+            cancel: Arc::default(),
+            worker: std::thread::spawn(|| ()),
+            stage: String::new(),
+            step: (2, 4),
+            fraction: 0.0,
+            eta: None,
+            warnings: 0,
+            folder: PathBuf::new(),
+            own_folder: false,
         };
         r.advance(1.0); // track ripped
         r.advance(0.1); // now encoding the same track

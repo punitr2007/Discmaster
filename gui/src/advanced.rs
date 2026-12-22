@@ -131,7 +131,11 @@ impl App {
                 if ui.add_enabled(i > 0, egui::Button::new("Up")).on_hover_text(format!("Move {name} up")).clicked() {
                     swap = Some((i, i - 1));
                 }
-                if ui.add_enabled(i + 1 < clips.len(), egui::Button::new("Down")).on_hover_text(format!("Move {name} down")).clicked() {
+                if ui
+                    .add_enabled(i + 1 < clips.len(), egui::Button::new("Down"))
+                    .on_hover_text(format!("Move {name} down"))
+                    .clicked()
+                {
                     swap = Some((i, i + 1));
                 }
                 if ui.button("Remove").on_hover_text(format!("Remove {name}")).clicked() {
@@ -205,11 +209,14 @@ impl App {
     fn inspector_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if ui.button("Choose a file…").clicked() {
-                self.pick_files(&["mp4", "mkv", "mpg", "mpeg", "vob", "dat", "avi", "mov", "mp3", "wav", "flac", "aac"], |app, mut p| {
-                    let p = p.remove(0);
-                    let info = ffmpeg::probe(&p).map_err(|e| e.to_string());
-                    app.adv.probed = Some((p, info));
-                });
+                self.pick_files(
+                    &["mp4", "mkv", "mpg", "mpeg", "vob", "dat", "avi", "mov", "mp3", "wav", "flac", "aac"],
+                    |app, mut p| {
+                        let p = p.remove(0);
+                        let info = ffmpeg::probe(&p).map_err(|e| e.to_string());
+                        app.adv.probed = Some((p, info));
+                    },
+                );
             }
             if let Some((p, _)) = &self.adv.probed {
                 if ui.button("Play").clicked()

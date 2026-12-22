@@ -53,9 +53,13 @@ impl Tool {
     /// Exact install hint for the first-run check.
     pub fn install_hint(self) -> &'static str {
         match (self, cfg!(windows)) {
-            (Tool::Cdparanoia, true) => "Optional: corrects read errors on Audio CDs. Place cd-paranoia.exe and its DLLs next to DiscMaster.",
+            (Tool::Cdparanoia, true) => {
+                "Optional: corrects read errors on Audio CDs. Place cd-paranoia.exe and its DLLs next to DiscMaster."
+            }
             (_, true) => "Place ffmpeg.exe and ffprobe.exe next to DiscMaster, or run: winget install Gyan.FFmpeg",
-            (Tool::Cdparanoia, false) => "sudo apt install cdparanoia  |  sudo pacman -S cdparanoia  |  sudo dnf install cdparanoia",
+            (Tool::Cdparanoia, false) => {
+                "sudo apt install cdparanoia  |  sudo pacman -S cdparanoia  |  sudo dnf install cdparanoia"
+            }
             (_, false) => "sudo apt install ffmpeg  |  sudo pacman -S ffmpeg  |  sudo dnf install ffmpeg",
         }
     }
@@ -122,9 +126,7 @@ pub struct Run<'a> {
 /// Run ffmpeg with `-progress` reporting. Honors cancel; cleans up outputs unless it succeeds.
 pub fn run(opts: Run<'_>, job: &Job) -> Result<()> {
     let ffmpeg = Tool::Ffmpeg.require()?;
-    let mut args: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"]
-        .map(String::from)
-        .to_vec();
+    let mut args: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"].map(String::from).to_vec();
     args.extend(opts.args);
     job.log(format!("$ {}", display_cmd("ffmpeg", &args)));
 
@@ -209,10 +211,7 @@ pub fn probe(path: &Path) -> Result<serde_json::Value> {
         .output()
         .at(&ffprobe)?;
     if !out.status.success() {
-        return Err(Error::ToolFailed {
-            tool: "ffprobe".into(),
-            stderr_tail: String::from_utf8_lossy(&out.stderr).into_owned(),
-        });
+        return Err(Error::ToolFailed { tool: "ffprobe".into(), stderr_tail: String::from_utf8_lossy(&out.stderr).into_owned() });
     }
     serde_json::from_slice(&out.stdout).map_err(|e| Error::Parse(format!("ffprobe output: {e}")))
 }

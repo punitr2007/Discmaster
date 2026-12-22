@@ -13,8 +13,7 @@ use crate::job::Job;
 use crate::{Error, Result};
 
 // `  1.    16503 [03:40.03]        0 [00:00.00]    no   no  2`
-static TOC_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^\s*(\d+)\.\s+(\d+)\s+\[[^\]]*\]\s+(\d+)").unwrap());
+static TOC_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*(\d+)\.\s+(\d+)\s+\[[^\]]*\]\s+(\d+)").unwrap());
 
 fn parse_toc(text: &str) -> Vec<CdTrack> {
     TOC_LINE
@@ -64,7 +63,10 @@ pub fn rip_track(device: &str, t: &CdTrack, wav: &Path, job: &Job) -> Result<()>
         std::thread::sleep(Duration::from_millis(250));
     };
     if !status.success() {
-        return Err(Error::ToolFailed { tool: Tool::Cdparanoia.name().into(), stderr_tail: err_thread.join().unwrap_or_default() });
+        return Err(Error::ToolFailed {
+            tool: Tool::Cdparanoia.name().into(),
+            stderr_tail: err_thread.join().unwrap_or_default(),
+        });
     }
     job.percent(100.0, None);
     Ok(())

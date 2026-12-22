@@ -14,9 +14,8 @@ use crate::{Error, Result};
 
 static TRACK_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//\s*Track\s+\d+").unwrap());
 static MODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"TRACK\s+(\S+)").unwrap());
-static DATAFILE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"DATAFILE\s+"([^"]+)"\s+(?:#(\d+)\s+)?[\d:]+\s*//\s*length in bytes:\s*(\d+)"#).unwrap()
-});
+static DATAFILE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"DATAFILE\s+"([^"]+)"\s+(?:#(\d+)\s+)?[\d:]+\s*//\s*length in bytes:\s*(\d+)"#).unwrap());
 
 /// Convert TOC text to CUE text. Each track becomes one `INDEX 01` at its byte offset.
 pub fn to_cue(toc: &str, job: &Job) -> Result<String> {
@@ -32,7 +31,8 @@ pub fn to_cue(toc: &str, job: &Job) -> Result<String> {
             if i == 0 {
                 datafile = Some(c[1].to_string());
             }
-            offset = c.get(2).map_or(Ok(0), |m| m.as_str().parse()).map_err(|_| Error::Parse(format!("Bad offset in track {num}")))?;
+            offset =
+                c.get(2).map_or(Ok(0), |m| m.as_str().parse()).map_err(|_| Error::Parse(format!("Bad offset in track {num}")))?;
         } else {
             job.log(format!("  [Warning] Could not parse DATAFILE line in track {num}"));
         }

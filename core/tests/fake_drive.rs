@@ -45,7 +45,10 @@ fn audio_cd_is_copied_exactly() {
     let drive = fake::drive(&d);
     assert_eq!(rip::detect(None, Some(&drive.device)), Some(Disc { kind: DiscKind::AudioCd, tracks: 3 }));
     let toc = cdda::read_toc(&drive.device).unwrap();
-    assert_eq!(toc.iter().map(|t| (t.number, t.start_lba, t.sectors)).collect::<Vec<_>>(), [(1, 0, 90), (2, 90, 41), (3, 131, 5)]);
+    assert_eq!(
+        toc.iter().map(|t| (t.number, t.start_lba, t.sectors)).collect::<Vec<_>>(),
+        [(1, 0, 90), (2, 90, 41), (3, 131, 5)]
+    );
 
     let (files, log) = rip(&d, AudioFormat::Wav);
     let files = files.unwrap();

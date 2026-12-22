@@ -7,9 +7,9 @@ use std::io::{BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::Path;
 use std::time::Instant;
 
+use crate::Result;
 use crate::error::IoAt;
 use crate::job::{Cleanup, Job, refuse_overwrite};
-use crate::Result;
 
 pub const SECTOR_SIZE: usize = 2352;
 pub const XA_PAYLOAD: usize = 2324;
@@ -87,10 +87,7 @@ pub fn extract_xa_file(src: &Path, dst: &Path, job: &Job) -> Result<u64> {
 
     #[allow(clippy::cast_precision_loss)] // display only
     let mb = (written * XA_PAYLOAD as u64) as f64 / 1_048_576.0;
-    job.log(format!(
-        "Done in {:.1}s -> {written} sectors ({mb:.1} MB)",
-        t0.elapsed().as_secs_f64()
-    ));
+    job.log(format!("Done in {:.1}s -> {written} sectors ({mb:.1} MB)", t0.elapsed().as_secs_f64()));
     job.percent(100.0, None);
     Ok(written)
 }

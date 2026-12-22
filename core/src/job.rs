@@ -157,10 +157,7 @@ mod tests {
         let got: Vec<_> = rx.try_iter().collect();
         assert_eq!(
             got,
-            vec![
-                ProgressEvent::Percent { pct: 100.0, eta_secs: None },
-                ProgressEvent::Percent { pct: 0.0, eta_secs: Some(1) },
-            ]
+            vec![ProgressEvent::Percent { pct: 100.0, eta_secs: None }, ProgressEvent::Percent { pct: 0.0, eta_secs: Some(1) },]
         );
     }
 

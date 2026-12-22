@@ -40,10 +40,7 @@ pub fn report_fatal(msg: &str) {
     eprintln!("{msg}");
     let name = "discmaster-crash.log";
     let beside_exe = std::env::current_exe().ok().map(|p| p.with_file_name(name));
-    let log = beside_exe
-        .into_iter()
-        .chain([std::env::temp_dir().join(name)])
-        .find(|p| std::fs::write(p, msg).is_ok());
+    let log = beside_exe.into_iter().chain([std::env::temp_dir().join(name)]).find(|p| std::fs::write(p, msg).is_ok());
     let note = log.map(|p| format!("\n\nDetails were saved to {}", p.display())).unwrap_or_default();
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
