@@ -4,6 +4,8 @@ Rip and recover Video CDs, DVDs and Audio CDs on Windows and Linux. Everything i
 
 ![DiscMaster icon](assets/discmaster.png)
 
+Looking for the original Python version (releases 2.0.x)? It is on the [`python-legacy`](https://github.com/punitr2007/Discmaster/tree/python-legacy) branch.
+
 ## Install
 
 Download from [Releases](https://github.com/punitr2007/Discmaster/releases):
