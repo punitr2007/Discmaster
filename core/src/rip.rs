@@ -6,13 +6,15 @@ use crate::convert::{AudioFormat, VideoPreset, extract_xa, fix_video, repair_str
 use crate::error::IoAt;
 use crate::ffmpeg::{self, Run};
 use crate::job::Job;
-use crate::{Error, Result, cdda, cue, dvd, sector, toc};
+use crate::{Error, Result, cdda, cue, data, dvd, sector, toc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiscKind {
     Vcd,
     Dvd,
     AudioCd,
+    /// Software, installers, backups: saved as an ISO image.
+    Data,
 }
 
 impl DiscKind {
@@ -21,6 +23,7 @@ impl DiscKind {
             DiscKind::Vcd => "Video CD",
             DiscKind::Dvd => "DVD-Video",
             DiscKind::AudioCd => "Audio CD",
+            DiscKind::Data => "Data disc",
         }
     }
 }
@@ -39,20 +42,28 @@ fn find_dir(root: &Path, name: &str) -> Option<PathBuf> {
 pub struct Disc {
     pub kind: DiscKind,
     pub tracks: usize,
+    /// Size of a data disc in bytes; 0 for other kinds.
+    pub bytes: u64,
 }
 
 /// What disc this is. `mount` is its mount point (if mounted), `device` the raw device.
 pub fn detect(mount: Option<&Path>, device: Option<&str>) -> Option<Disc> {
     if let Some(m) = mount {
         if let Some(dir) = find_dir(m, "MPEGAV") {
-            return Some(Disc { kind: DiscKind::Vcd, tracks: dat_files(&dir).map_or(0, |d| d.len()) });
+            return Some(Disc { kind: DiscKind::Vcd, tracks: dat_files(&dir).map_or(0, |d| d.len()), bytes: 0 });
         }
         if find_dir(m, "VIDEO_TS").is_some() {
-            return Some(Disc { kind: DiscKind::Dvd, tracks: 1 });
+            return Some(Disc { kind: DiscKind::Dvd, tracks: 1, bytes: 0 });
         }
     }
-    let tracks = cdda::read_toc(device?).ok()?.len();
-    (tracks > 0).then_some(Disc { kind: DiscKind::AudioCd, tracks })
+    let device = device?;
+    let tracks = cdda::read_toc(device).map_or(0, |t| t.len());
+    if tracks > 0 {
+        return Some(Disc { kind: DiscKind::AudioCd, tracks, bytes: 0 });
+    }
+    // Only once mounted: an unmounted Video CD or DVD would otherwise be taken for a data disc.
+    mount?;
+    data::probe(device).map(|bytes| Disc { kind: DiscKind::Data, tracks: 1, bytes })
 }
 
 /// Rip a disc of known kind. Video discs need `mount`, Audio CDs need `device`.
@@ -75,13 +86,17 @@ pub fn rip_disc(
                 let device = device.ok_or_else(|| Error::Parse("An Audio CD needs a drive, not a folder.".into()))?;
                 cdda::rip(device, out_dir, audio, job)
             }
+            DiscKind::Data => {
+                let device = device.ok_or_else(|| Error::Parse("A data disc needs a drive, not a folder.".into()))?;
+                data::dump(device, out_dir, job)
+            }
         }
     };
     let result = rip(mount);
     #[cfg(not(windows))]
     if let (Err(Error::Io { source, .. }), Some(device)) = (&result, device)
         && source.kind() == std::io::ErrorKind::PermissionDenied
-        && kind != DiscKind::AudioCd
+        && !matches!(kind, DiscKind::AudioCd | DiscKind::Data)
     {
         // The disc's own stored permissions lock its folders, common on discs burnt on Windows.
         job.log("[WARNING] This disc's file permissions block reading. Mounting it again with readable permissions.");
@@ -232,7 +247,7 @@ mod tests {
         std::fs::create_dir_all(d.join("vcd/mpegav")).unwrap();
         std::fs::write(d.join("vcd/mpegav/AVSEQ01.DAT"), b"").unwrap();
         std::fs::create_dir_all(d.join("dvd/VIDEO_TS")).unwrap();
-        assert_eq!(detect(Some(&d.join("vcd")), None), Some(Disc { kind: DiscKind::Vcd, tracks: 1 }));
+        assert_eq!(detect(Some(&d.join("vcd")), None), Some(Disc { kind: DiscKind::Vcd, tracks: 1, bytes: 0 }));
         assert_eq!(detect(Some(&d.join("dvd")), None).map(|x| x.kind), Some(DiscKind::Dvd));
         assert_eq!(detect(Some(&d), None), None);
 

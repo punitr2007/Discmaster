@@ -108,6 +108,8 @@ enum Kind {
     Vcd,
     Dvd,
     Cd,
+    /// Save the disc as an ISO image.
+    Data,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -170,6 +172,7 @@ fn rip_cmd(drive: &str, kind: Kind, video: Video, fmt: Audio, out: &Path, job: &
         Kind::Vcd => DiscKind::Vcd,
         Kind::Dvd => DiscKind::Dvd,
         Kind::Cd => DiscKind::AudioCd,
+        Kind::Data => DiscKind::Data,
         Kind::Auto => rip::detect(mount.as_deref(), device.as_deref()).map(|d| d.kind).ok_or_else(|| {
             Error::Parse(format!(
                 "Could not recognise a disc in {drive}. Check that a Video CD or DVD is mounted, or use --type vcd|dvd|cd."

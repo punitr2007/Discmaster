@@ -31,6 +31,12 @@ try {
     & "$app\discmaster.exe" rip $drive.device -o $out
     Check 'the disc is ripped' ($LASTEXITCODE -eq 0 -and (Test-Path "$out\VCD_Track_01.mp4"))
 
+    # Saved as an ISO, the mounted disc must come back byte for byte.
+    & "$app\discmaster.exe" rip $drive.device --type data -o "$out\iso"
+    $copy = Get-ChildItem "$out\iso\*.iso" | Select-Object -First 1
+    Check 'the disc is saved as an ISO' ($LASTEXITCODE -eq 0 -and $copy)
+    Check 'the ISO is identical to the disc' ((Get-FileHash $copy.FullName).Hash -eq (Get-FileHash $iso).Hash)
+
     $setup = Start-Process "$root\target\dist\DiscMaster-windows-x64-setup.exe" -Wait -PassThru `
         -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`""
     Check 'setup succeeds' ($setup.ExitCode -eq 0)

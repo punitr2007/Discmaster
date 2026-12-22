@@ -143,6 +143,7 @@ pub(crate) fn extract_xa(src: &Path, out: &mut impl Write, job: &Job) -> Result<
         0,
         sectors,
         26,
+        SECTOR_SIZE,
         Box::new(move |first, _, buf| {
             input.seek(SeekFrom::Start(offset + u64::from(first) * SECTOR_SIZE as u64))?;
             Ok(input.read_exact(buf)?)

@@ -371,13 +371,17 @@ impl App {
         })
     }
 
-    fn base_folder(&self, audio: bool) -> PathBuf {
-        self.base.clone().unwrap_or_else(|| os::default_folder(audio))
+    fn base_folder(&self, kind: Option<DiscKind>) -> PathBuf {
+        let home = match kind {
+            Some(DiscKind::AudioCd) => "Music",
+            Some(DiscKind::Data) => "Documents",
+            _ => "Videos",
+        };
+        self.base.clone().unwrap_or_else(|| os::default_folder(home))
     }
 
     fn start_simple(&mut self, src: Source) {
-        let audio_disc = src.disc.is_some_and(|d| d.kind == DiscKind::AudioCd);
-        let out = os::fresh_folder(&self.base_folder(audio_disc), &src.name);
+        let out = os::fresh_folder(&self.base_folder(src.disc.map(|d| d.kind)), &src.name);
         let (video, audio, dir, device) = (self.video, self.audio, out.clone(), src.device.clone());
         self.start(&format!("Ripping {}", src.name), out, true, move |job| match (&src.file, src.disc) {
             (Some(f), _) => rip::recover_file(f, &dir, video, job),
@@ -401,6 +405,9 @@ impl App {
                 audio_choices(ui, &mut self.audio);
                 ui.weak(format!("Method: {}", *cdda::METHOD_NOTE));
             }
+            (Some(DiscKind::Data), _) => {
+                ui.label("An ISO image: an exact copy that PowerISO, Windows, virtual machines and burning tools can open.");
+            }
             (Some(DiscKind::Dvd), _) => {
                 ui.label("MP4 video of the main movie. Plays on phones, TVs and computers.");
             }
@@ -411,7 +418,7 @@ impl App {
         });
 
         section(ui, "3. Choose where to save", |ui| {
-            let folder = self.base_folder(kind == Some(DiscKind::AudioCd));
+            let folder = self.base_folder(kind);
             ui.horizontal(|ui| {
                 if ui.button("Change…").clicked() {
                     self.pick_folder(|app, p| app.base = Some(p));
@@ -423,7 +430,11 @@ impl App {
 
         ui.add_space(4.0);
         let ready = src.filter(|s| s.file.is_some() || s.disc.is_some());
-        let text = if self.picked.as_ref().is_some_and(|p| !p.path.is_dir()) { "Recover file" } else { "Rip disc" };
+        let text = match () {
+            () if self.picked.as_ref().is_some_and(|p| !p.path.is_dir()) => "Recover file",
+            () if kind == Some(DiscKind::Data) => "Save as ISO",
+            () => "Rip disc",
+        };
         let accent = ui.visuals().selection.bg_fill;
         let button =
             egui::Button::new(RichText::new(text).size(18.0).strong().color(ui.visuals().selection.stroke.color)).fill(accent);
@@ -468,12 +479,17 @@ impl App {
                 ui.strong(f.file_name().unwrap_or_default().to_string_lossy());
             }
             (Some(d), _) => {
-                let unit = if d.kind == DiscKind::Dvd { "main movie".into() } else { count(d.tracks, "track") };
+                #[allow(clippy::cast_precision_loss)] // display only
+                let unit = match d.kind {
+                    DiscKind::Dvd => "main movie".into(),
+                    DiscKind::Data => format!("{:.2} GB", d.bytes as f64 / 1e9),
+                    _ => count(d.tracks, "track"),
+                };
                 let name = if src.device.is_none() { format!("{}: ", src.name) } else { String::new() };
                 ui.strong(format!("{name}{}, {unit}", d.kind.label()));
             }
             (None, None) if src.mount.is_some() => {
-                ui.label("This is not a Video CD, DVD or Audio CD.");
+                ui.label("This is not a Video CD, DVD, Audio CD or data disc.");
             }
             (None, None) => {
                 let mount = if cfg!(windows) { "." } else { ", or press Mount if it is already in the drive." };
@@ -829,7 +845,7 @@ mod tests {
         h.state_mut().picked = None;
         h.state_mut().drives = vec![DriveInfo {
             drive: Drive { device: "/dev/sr9".into(), mount: None, name: "Test Drive".into(), label: None, blocks: 1 },
-            disc: Some(Disc { kind: DiscKind::AudioCd, tracks: 12 }),
+            disc: Some(Disc { kind: DiscKind::AudioCd, tracks: 12, bytes: 0 }),
         }];
         h.run_steps(3);
         h.get_by_label("Audio CD, 12 tracks");
@@ -848,7 +864,7 @@ mod tests {
                     .iter()
                     .map(|&(device, full)| DriveInfo {
                         drive: Drive { device: device.into(), mount: None, name: device.into(), label: None, blocks: 0 },
-                        disc: full.then_some(Disc { kind: DiscKind::AudioCd, tracks: 1 }),
+                        disc: full.then_some(Disc { kind: DiscKind::AudioCd, tracks: 1, bytes: 0 }),
                     })
                     .collect(),
             );
