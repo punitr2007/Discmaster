@@ -150,6 +150,7 @@ mod tests {
 
     #[test]
     fn percent_is_clamped_and_never_nan() {
+        panic!("gate test: this pull request must not be mergeable");
         let (job, rx) = test_job();
         job.percent(f32::NAN, None);
         job.percent(150.0, None);
