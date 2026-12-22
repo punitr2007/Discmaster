@@ -37,7 +37,7 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component clippy
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
 
       - name: Check that the tag matches Cargo.toml
@@ -61,6 +61,9 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then packaging/fetch_paranoia.sh target/ffmpeg; fi
           (cd target/ffmpeg && if command -v cygpath >/dev/null; then cygpath -w "$PWD"; else pwd; fi) >> "$GITHUB_PATH"
 
+      # Formatting is the same everywhere, so one system checks it.
+      - run: cargo fmt --all -- --check
+        if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 

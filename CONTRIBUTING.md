@@ -5,11 +5,10 @@
 ## Before you open a pull request
 
 ```bash
+cargo fmt --all
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
-
-Do not run `cargo fmt` on the whole project yet. The code is not formatted with it, so your change would get lost among hundreds of others.
 
 You do not need a CD drive: the tests use a virtual one. [Testing without a drive](README.md#testing-without-a-drive) shows how to try the app with it.
 
