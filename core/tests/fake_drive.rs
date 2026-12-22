@@ -251,3 +251,35 @@ fn disc_map_scans_an_audio_cd() {
     assert_eq!(scan.cells.lock().unwrap()[(450 / scan.cell) as usize], Health::Unreadable);
     assert_eq!(scan.counts().2, 1);
 }
+
+#[test]
+fn file_tree_largest_first_and_split_files_joined() {
+    use discmaster_core::files;
+    for joliet in [false, true] {
+        let path = std::env::temp_dir().join(format!("dm-files-{joliet}-{}.iso", std::process::id()));
+        std::fs::write(&path, fake::sample_iso(joliet)).unwrap();
+        let t = files::tree(path.to_str().unwrap()).unwrap();
+        let names: Vec<_> = t.children.iter().map(|c| (c.name.as_str(), c.size)).collect();
+        assert_eq!(names, [("SETUP", 12_000), ("README.TXT", 100)], "joliet {joliet}");
+        let setup: Vec<_> = t.children[0].children.iter().map(|c| (c.name.as_str(), c.size)).collect();
+        assert_eq!(setup, [("BIG.CAB", 9000), ("A.EXE", 3000)], "a file split in two parts is one file");
+        assert_eq!((t.size, t.count_files()), (12_100, 3));
+        std::fs::remove_file(path).unwrap();
+    }
+    // A Windows-style disc: the real files are in UDF, ISO 9660 only has a README.
+    let path = std::env::temp_dir().join(format!("dm-files-udf-{}.iso", std::process::id()));
+    std::fs::write(&path, fake::sample_udf_iso()).unwrap();
+    let t = files::tree(path.to_str().unwrap()).unwrap();
+    let names: Vec<_> = t.children.iter().map(|c| (c.name.as_str(), c.size)).collect();
+    assert_eq!(names, [("SETUP", 15_000), ("README.TXT", 100)], "UDF tree, not the decoy");
+    let setup: Vec<_> = t.children[0].children.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(setup, ["BIG.CAB", "A.EXE", "COPY.EXE"], "two names sharing one file entry both count");
+    std::fs::remove_file(path).unwrap();
+    // The same works straight from a disc in the drive.
+    let d = fake::temp_dir("fake-files");
+    fake::data_disc(&d, &fake::sample_iso(true)).unwrap();
+    assert_eq!(files::tree(&fake::drive(&d).device).unwrap().count_files(), 3);
+    let plain = fake::temp_dir("fake-nofiles");
+    fake::data_disc(&plain, &vec![0u8; 40 * 2048]).unwrap();
+    assert!(files::tree(&fake::drive(&plain).device).unwrap_err().to_string().contains("no ISO 9660 or UDF file list"));
+}

@@ -10,7 +10,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use discmaster_core::convert::{self, AudioFormat, VideoPreset};
 use discmaster_core::rip::{self, DiscKind};
-use discmaster_core::{Error, Job, ProgressEvent, Result, cue, data, drives, ffmpeg, launcher, map, toc};
+use discmaster_core::{Error, Job, ProgressEvent, Result, cue, data, drives, ffmpeg, files, launcher, map, toc};
 
 /// Rip and recover Video CD, DVD and Audio CD. Existing output files are overwritten.
 #[derive(Parser)]
@@ -100,6 +100,14 @@ enum Cmd {
     Eject { drive: String },
     /// Time how fast the drive reads the disc in it (data CDs and DVDs).
     Speed { drive: String },
+    /// List the files on a disc or in an ISO image, biggest first.
+    Files {
+        /// A drive, or an .iso file.
+        source: String,
+        /// How many folder levels to show.
+        #[arg(long, default_value_t = 2)]
+        depth: u8,
+    },
     /// Show where the data sits on the disc; with --scan, also which parts read slowly or not at all.
     Map {
         drive: String,
@@ -191,6 +199,27 @@ fn rip_cmd(drive: &str, kind: Kind, video: Video, fmt: Audio, out: &Path, job: &
     rip::rip_disc(kind, mount.as_deref(), device.as_deref(), out, video.into(), fmt.into(), job)
 }
 
+#[allow(clippy::cast_precision_loss)] // display only
+fn human(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.2} GB", b as f64 / f64::from(1u32 << 30)),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1u32 << 20)),
+        b => format!("{:.0} KB", b as f64 / 1024.0),
+    }
+}
+
+fn show_tree(node: &files::Node, indent: &str, depth: u8) {
+    for c in node.children.iter().take(12) {
+        println!("{indent}{:>10}  {}{}", human(c.size), c.name, if c.dir { "/" } else { "" });
+        if c.dir && depth > 1 {
+            show_tree(c, &format!("{indent}  "), depth - 1);
+        }
+    }
+    if node.children.len() > 12 {
+        println!("{indent}{:>10}  and {} more", "", node.children.len() - 12);
+    }
+}
+
 /// Run `op` on a worker thread and print its events until it finishes.
 fn run_job(json: bool, cancel: &Arc<AtomicBool>, op: impl FnOnce(&Job) -> Result<Vec<PathBuf>> + Send + 'static) -> ExitCode {
     let (tx, rx) = mpsc::channel();
@@ -256,6 +285,13 @@ fn main() -> anyhow::Result<ExitCode> {
                     println!("{}\t{}\t{mount}", d.device, d.name);
                 }
             }
+            ExitCode::SUCCESS
+        }
+        Cmd::Files { source, depth } => {
+            let source = if Path::new(&source).is_file() { source } else { resolve_drive(&source).1.unwrap_or(source) };
+            let tree = files::tree(&source)?;
+            println!("{} files, {}", tree.count_files(), human(tree.size));
+            show_tree(&tree, "  ", depth);
             ExitCode::SUCCESS
         }
         Cmd::Map { drive, scan } => {

@@ -409,3 +409,138 @@ pub fn temp_dir(name: &str) -> PathBuf {
     std::fs::create_dir_all(&d).expect("temp folder");
     d
 }
+
+/// A tiny ISO 9660 image: /SETUP/{BIG.CAB 9000 bytes, A.EXE 3000 bytes}, /README.TXT 100 bytes.
+pub fn sample_iso(joliet_names: bool) -> Vec<u8> {
+    let mut iso = vec![0u8; 30 * 2048];
+    let rec = |name: &[u8], extent: u32, len: u32, is_dir: bool| -> Vec<u8> {
+        let mut r = vec![0u8; 33 + name.len() + (1 - name.len() % 2)];
+        r[0] = r.len() as u8;
+        r[2..6].copy_from_slice(&extent.to_le_bytes());
+        r[10..14].copy_from_slice(&len.to_le_bytes());
+        r[25] = if is_dir { 2 } else { 0 };
+        r[32] = name.len() as u8;
+        r[33..33 + name.len()].copy_from_slice(name);
+        r
+    };
+    let enc = |s: &str| -> Vec<u8> {
+        if joliet_names { s.encode_utf16().flat_map(u16::to_be_bytes).collect() } else { format!("{s};1").into_bytes() }
+    };
+    let put = |iso: &mut Vec<u8>, lba: usize, records: Vec<Vec<u8>>| {
+        let mut at = lba * 2048;
+        for r in records {
+            iso[at..at + r.len()].copy_from_slice(&r);
+            at += r.len();
+        }
+    };
+    put(
+        &mut iso,
+        20,
+        vec![
+            rec(&[0], 20, 2048, true),
+            rec(&[1], 20, 2048, true),
+            rec(&enc("SETUP"), 21, 2048, true),
+            rec(&enc("README.TXT"), 25, 100, false),
+        ],
+    );
+    put(
+        &mut iso,
+        21,
+        vec![
+            rec(&[0], 21, 2048, true),
+            rec(&[1], 20, 2048, true),
+            rec(&enc("A.EXE"), 26, 3000, false),
+            rec(&enc("BIG.CAB"), 22, 4500, false),
+            rec(&enc("BIG.CAB"), 24, 4500, false),
+        ],
+    );
+    let (vd, kind) = (16 * 2048, if joliet_names { 2 } else { 1 });
+    iso[vd] = kind;
+    iso[vd + 1..vd + 6].copy_from_slice(b"CD001");
+    if joliet_names {
+        iso[vd + 88..vd + 91].copy_from_slice(&[0x25, 0x2F, 0x45]);
+    }
+    let root = rec(&[0], 20, 2048, true);
+    iso[vd + 156..vd + 156 + root.len()].copy_from_slice(&root);
+    iso[17 * 2048] = 255;
+    iso[17 * 2048 + 1..17 * 2048 + 6].copy_from_slice(b"CD001");
+    iso
+}
+
+/// A tiny UDF image with the same tree as [`sample_iso`], and a decoy ISO 9660 part holding only
+/// README.TXT, as Windows setup discs have.
+pub fn sample_udf_iso() -> Vec<u8> {
+    let mut iso = sample_decoy();
+    iso.resize(320 * 2048, 0);
+    let put =
+        |iso: &mut Vec<u8>, lba: usize, at: usize, bytes: &[u8]| iso[lba * 2048 + at..][..bytes.len()].copy_from_slice(bytes);
+    let tag = |iso: &mut Vec<u8>, lba: usize, id: u16| put(iso, lba, 0, &id.to_le_bytes());
+    // Anchor -> descriptor sequence at 257..260 -> partition starting at sector 300.
+    tag(&mut iso, 256, 2);
+    put(&mut iso, 256, 16, &(3 * 2048u32).to_le_bytes());
+    put(&mut iso, 256, 20, &257u32.to_le_bytes());
+    tag(&mut iso, 257, 5);
+    put(&mut iso, 257, 188, &300u32.to_le_bytes());
+    tag(&mut iso, 258, 6);
+    put(&mut iso, 258, 252, &0u32.to_le_bytes()); // File Set Descriptor at partition block 0
+    tag(&mut iso, 259, 8);
+    tag(&mut iso, 300, 256);
+    put(&mut iso, 300, 404, &1u32.to_le_bytes()); // root directory entry at block 1
+    // Entries: (block, is folder, size, contents block); 266 = extended entry.
+    let entry = |iso: &mut Vec<u8>, lbn: usize, extended: bool, dir: bool, size: u64, data_lbn: u32| {
+        let lba = 300 + lbn;
+        tag(iso, lba, if extended { 266 } else { 261 });
+        put(iso, lba, 27, &[if dir { 4 } else { 5 }]);
+        put(iso, lba, 56, &size.to_le_bytes());
+        let base = if extended { 208 } else { 168 };
+        put(iso, lba, base + 4, &8u32.to_le_bytes()); // one short allocation descriptor
+        put(iso, lba, base + 8, &u32::try_from(size).unwrap().to_le_bytes());
+        put(iso, lba, base + 12, &data_lbn.to_le_bytes());
+    };
+    let fids = |names: &[(&str, u32, bool)]| -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut parent = vec![0u8; 40];
+        parent[..2].copy_from_slice(&257u16.to_le_bytes());
+        parent[18] = 0x0A; // parent, folder
+        out.extend(parent);
+        for (name, lbn, dir) in names {
+            let mut f = vec![0u8; (38 + 1 + name.len()).div_ceil(4) * 4];
+            f[..2].copy_from_slice(&257u16.to_le_bytes());
+            f[18] = if *dir { 2 } else { 0 };
+            f[19] = u8::try_from(1 + name.len()).unwrap();
+            f[24..28].copy_from_slice(&lbn.to_le_bytes());
+            f[38] = 8;
+            f[39..39 + name.len()].copy_from_slice(name.as_bytes());
+            out.extend(f);
+        }
+        out
+    };
+    let root = fids(&[("SETUP", 3, true), ("README.TXT", 5, false)]);
+    // COPY.EXE shares A.EXE's entry, as identical files do on Windows media.
+    let setup = fids(&[("BIG.CAB", 6, false), ("A.EXE", 7, false), ("COPY.EXE", 7, false)]);
+    entry(&mut iso, 1, false, true, root.len() as u64, 2);
+    put(&mut iso, 302, 0, &root);
+    entry(&mut iso, 3, true, true, setup.len() as u64, 4);
+    put(&mut iso, 304, 0, &setup);
+    entry(&mut iso, 5, false, false, 100, 10);
+    entry(&mut iso, 6, true, false, 9000, 11);
+    entry(&mut iso, 7, false, false, 3000, 16);
+    iso
+}
+
+/// ISO 9660 part of a Windows-style disc: only README.TXT.
+fn sample_decoy() -> Vec<u8> {
+    let mut iso = sample_iso(false);
+    // Point the root at the SETUP folder's sector and rewrite it as a one-file folder.
+    let at = 21 * 2048;
+    iso[at..at + 2048].fill(0);
+    let mut r = vec![0u8; 34 + 12];
+    r[0] = 46;
+    r[10..14].copy_from_slice(&100u32.to_le_bytes());
+    r[32] = 12;
+    r[33..45].copy_from_slice(b"README.TXT;1");
+    iso[at..at + 46].copy_from_slice(&r);
+    let root = 16 * 2048 + 156;
+    iso[root + 2..root + 6].copy_from_slice(&21u32.to_le_bytes());
+    iso
+}

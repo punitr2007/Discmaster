@@ -5,6 +5,7 @@ mod advanced;
 mod app;
 mod discmap;
 mod os;
+mod sunburst;
 
 use eframe::egui;
 

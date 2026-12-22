@@ -761,6 +761,31 @@ mod tests {
     }
 
     #[test]
+    fn disc_files_show_as_a_sunburst() {
+        let d = temp("files");
+        // DM_SUNBURST_ISO=<file.iso> renders a real image for the screenshot instead.
+        let iso = std::env::var("DM_SUNBURST_ISO").unwrap_or_else(|_| {
+            let p = d.join("setup.iso");
+            std::fs::write(&p, fake::sample_udf_iso()).unwrap();
+            p.to_string_lossy().into_owned()
+        });
+        let mut h = harness(&d);
+        h.state_mut().show_advanced = true;
+        h.state_mut().adv.tab = Tab::Files;
+        h.state_mut().read_files(iso, "setup.iso".into());
+        h.run_steps(2);
+        wait(&mut h, "file list", |a| a.running.is_none());
+        h.run_steps(3);
+        h.get_by_label("setup.iso");
+        shot(&mut h, "9-disc-files-whole");
+        assert!(h.state().adv.files.lock().unwrap().as_ref().is_some_and(|(_, t)| t.count_files() > 0));
+        h.state_mut().adv.files_zoom = vec![0]; // open the biggest folder, as a click would
+        h.run_steps(3);
+        h.get_by_label("Up");
+        shot(&mut h, "9-disc-files-sources");
+    }
+
+    #[test]
     fn disc_map_shows_layout_and_damage() {
         let d = temp("map");
         let iso: Vec<u8> = (0..50_000 * 2048).map(|i| (i % 251) as u8).collect();
