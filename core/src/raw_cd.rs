@@ -176,17 +176,36 @@ pub fn eject(device: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The video tracks of the Video CD in `device`. Track 1 holds only the file system.
-pub fn vcd_tracks(device: &str) -> Result<Vec<RawTrack>> {
+/// (track number, start, is data) for every track, then the lead-out.
+fn starts(dev: &dyn Port, device: &str) -> Result<Vec<(u8, u32, bool)>> {
     let path = Path::new(device);
-    let dev = open(device).at(path)?;
     let [first, last] = dev.track_range().at(path)?;
     let mut starts = Vec::new();
     for track in (first..=last).chain([LEAD_OUT]) {
         let (adr_ctrl, lba) = dev.track_start(track).at(path)?;
         let lba = u32::try_from(lba).map_err(|_| Error::Parse(format!("Bad table of contents on {device}.")))?;
-        starts.push((lba, adr_ctrl & 0x40 != 0)); // control bit 2: data track
+        starts.push((track, lba, adr_ctrl & 0x40 != 0)); // control bit 2: data track
     }
+    Ok(starts)
+}
+
+/// All tracks and the lead-out sector.
+pub(crate) fn full_toc(device: &str) -> Result<(Vec<crate::map::TocTrack>, u32)> {
+    let mut s = starts(&*open(device).at(Path::new(device))?, device)?;
+    let lead_out = s.pop().map_or(0, |l| l.1);
+    Ok((s.into_iter().map(|(number, start, data)| crate::map::TocTrack { number, start, audio: !data }).collect(), lead_out))
+}
+
+/// Raw sector reads of any type, for scanning a whole CD.
+pub(crate) fn raw_reader(device: &str) -> io::Result<crate::raw_track::ReadSectors> {
+    let dev = open(device)?;
+    Ok(Box::new(move |lba, n, out| read_cd(&*dev, lba, n, out)))
+}
+
+/// The video tracks of the Video CD in `device`. Track 1 holds only the file system.
+pub fn vcd_tracks(device: &str) -> Result<Vec<RawTrack>> {
+    let dev = open(device).at(Path::new(device))?;
+    let starts: Vec<(u32, bool)> = starts(&*dev, device)?.into_iter().map(|(_, lba, data)| (lba, data)).collect();
     Ok(starts
         .windows(2)
         .skip(1)

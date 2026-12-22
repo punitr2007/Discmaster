@@ -2,6 +2,9 @@
 
 use std::path::PathBuf;
 
+use std::sync::{Arc, Mutex};
+
+use discmaster_core::map::{self, DiscMap, Scan};
 use discmaster_core::{convert, cue, data, ffmpeg, toc};
 
 const SPEED_JOB: &str = "Testing reading speed";
@@ -19,6 +22,7 @@ pub enum Tab {
     Audio,
     Inspector,
     Speed,
+    Map,
     Log,
 }
 
@@ -31,8 +35,16 @@ enum Convert {
     Fix,
 }
 
+/// The disc shown in the Disc map tab, filled in by background jobs.
+#[derive(Default)]
+pub struct DiscState {
+    pub map: Option<DiscMap>,
+    pub scan: Option<Arc<Scan>>,
+}
+
 #[derive(Default)]
 pub struct Advanced {
+    pub disc: Arc<Mutex<DiscState>>,
     pub tab: Tab,
     convert: Convert,
     clips: Vec<PathBuf>,
@@ -53,6 +65,7 @@ impl App {
                 (Tab::Audio, "Extract audio"),
                 (Tab::Inspector, "Inspect file"),
                 (Tab::Speed, "Drive speed"),
+                (Tab::Map, "Disc map"),
                 (Tab::Log, "Log"),
             ] {
                 ui.selectable_value(&mut self.adv.tab, tab, name);
@@ -64,6 +77,7 @@ impl App {
             Tab::Log => self.log_ui(ui),
             Tab::Inspector => self.inspector_ui(ui),
             Tab::Speed => self.speed_ui(ui),
+            Tab::Map => self.map_ui(ui),
             tab => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.add_enabled_ui(idle, |ui| match tab {
@@ -209,6 +223,64 @@ impl App {
             }
         });
         ui.weak("Folder results go into a new \"Extracted audio\" folder inside it.");
+    }
+
+    fn map_ui(&mut self, ui: &mut Ui) {
+        let Some(drive) = self.selected_drive() else {
+            ui.label("No CD/DVD drive found.");
+            return;
+        };
+        ui.label(format!("Drive: {} ({})", drive.name, drive.device));
+        let device = drive.device.clone();
+        let idle = self.running.is_none();
+        let (map, scan) = self.adv.disc.lock().map(|d| (d.map.clone(), d.scan.clone())).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(idle, egui::Button::new("Read disc layout")).clicked() {
+                let (slot, dev) = (self.adv.disc.clone(), device.clone());
+                self.start("Reading disc layout", PathBuf::new(), false, move |_| {
+                    let m = map::layout(&dev)?;
+                    *slot.lock().map_err(|_| discmaster_core::Error::Parse("internal error".into()))? =
+                        DiscState { map: Some(m), scan: None };
+                    Ok(Vec::new())
+                });
+            }
+            if let Some(m) = map.clone() {
+                // Drives read worn or home-burned discs at about 1 MB/s, good ones at 3-4 MB/s.
+                let minutes = |mb_s: f64| (f64::from(m.used) * 2048.0 / (mb_s * 1e6) / 60.0).ceil();
+                let scan_button =
+                    egui::Button::new(format!("Scan health (reads the whole disc: {}-{} min)", minutes(3.5), minutes(1.0)));
+                if ui.add_enabled(idle, scan_button).clicked() {
+                    let s = Scan::new(&m);
+                    if let Ok(mut d) = self.adv.disc.lock() {
+                        d.scan = Some(s.clone());
+                    }
+                    self.start("Scanning disc health", PathBuf::new(), false, move |j| {
+                        map::scan(&device, &m, &s, j).map(|()| Vec::new())
+                    });
+                }
+            }
+        });
+        match &map {
+            Some(m) => {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    let (w, h) = (ui.available_width(), ui.available_height());
+                    if w >= 600.0 {
+                        // Legend beside the disc, so both fit without scrolling.
+                        let side = h.min(w - 280.0).clamp(220.0, 420.0);
+                        ui.horizontal_top(|ui| {
+                            crate::discmap::paint(ui, m, scan.as_deref(), side);
+                            ui.vertical(|ui| crate::discmap::legend(ui, m, scan.as_deref()));
+                        });
+                    } else {
+                        crate::discmap::paint(ui, m, scan.as_deref(), w.clamp(220.0, 420.0));
+                        crate::discmap::legend(ui, m, scan.as_deref());
+                    }
+                });
+            }
+            None => {
+                ui.weak("Shows where the data sits on the disc, and after a health scan, which parts read slowly or not at all.");
+            }
+        }
     }
 
     fn speed_ui(&mut self, ui: &mut Ui) {

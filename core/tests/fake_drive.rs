@@ -211,3 +211,43 @@ fn speed_test_times_three_zones_and_explains_audio_cds() {
     let err = discmaster_core::data::speed_test(&fake::drive(&a).device, &job).unwrap_err().to_string();
     assert!(err.contains("no data sectors") || err.contains("too small"), "{err}");
 }
+
+#[test]
+fn disc_map_finds_wear_and_damage() {
+    use discmaster_core::map::{self, Health, Scan};
+    let d = fake::temp_dir("fake-map");
+    let iso: Vec<u8> = (0..400 * 2048).map(|i| (i % 251) as u8).collect();
+    fake::data_disc(&d, &iso).unwrap();
+    std::fs::write(d.join("faults"), "bad 100\nslow 300 300\n").unwrap();
+    let device = fake::drive(&d).device;
+    let m = map::layout(&device).unwrap();
+    assert_eq!((m.used, m.regions.len()), (400, 1));
+    let scan = Scan::new(&m);
+    let (tx, _rx) = mpsc::channel();
+    map::scan(&device, &m, &scan, &Job::new(tx, Arc::default())).unwrap();
+    let cells = scan.cells.lock().unwrap().clone(); // a copy: counts() takes the lock itself
+    assert_eq!(cells[(100 / scan.cell) as usize], Health::Unreadable);
+    assert_eq!(cells[(300 / scan.cell) as usize], Health::Slow);
+    assert_eq!(scan.counts(), (cells.len() - 2, 1, 1));
+}
+
+/// Linux reads every CD sector raw, so an Audio CD can be scanned too.
+#[cfg(not(windows))]
+#[test]
+fn disc_map_scans_an_audio_cd() {
+    use discmaster_core::map::{self, Health, Scan};
+    let d = fake::temp_dir("fake-map-audio");
+    fake::audio_cd(&d, &[pcm(300, 1), pcm(200, 2)]).unwrap();
+    std::fs::write(d.join("faults"), "bad 450\n").unwrap();
+    let device = fake::drive(&d).device;
+    let m = map::layout(&device).unwrap();
+    assert_eq!(
+        m.regions.iter().map(|r| (r.name.as_str(), r.start, r.end)).collect::<Vec<_>>(),
+        [("Track 1 (audio)", 0, 300), ("Track 2 (audio)", 300, 500)]
+    );
+    let scan = Scan::new(&m);
+    let (tx, _rx) = mpsc::channel();
+    map::scan(&device, &m, &scan, &Job::new(tx, Arc::default())).unwrap();
+    assert_eq!(scan.cells.lock().unwrap()[(450 / scan.cell) as usize], Health::Unreadable);
+    assert_eq!(scan.counts().2, 1);
+}

@@ -3,6 +3,7 @@
 
 mod advanced;
 mod app;
+mod discmap;
 mod os;
 
 use eframe::egui;
