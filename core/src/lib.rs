@@ -6,6 +6,7 @@
 pub mod cdda;
 pub mod convert;
 pub mod cue;
+pub mod data;
 pub mod drives;
 pub mod dvd;
 pub mod error;

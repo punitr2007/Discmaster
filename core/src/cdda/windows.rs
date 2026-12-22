@@ -90,7 +90,7 @@ pub fn rip_track(device: &str, t: &CdTrack, wav_path: &Path, job: &Job) -> Resul
     }
     let dev = open(device)?;
     let read = move |lba, n, out: &mut [u8]| read_cdda(&*dev, lba, n, out);
-    let mut track = RawTrack::new(t.start_lba, t.start_lba + t.sectors, CHUNK, Box::new(read));
+    let mut track = RawTrack::new(t.start_lba, t.start_lba + t.sectors, CHUNK, SECTOR_BYTES as usize, Box::new(read));
     let mut out = BufWriter::with_capacity(1 << 20, File::create(wav_path).at(wav_path)?);
     let sectors = track.sectors();
     out.write_all(&wav::cd_header(sectors * SECTOR_BYTES)?).at(wav_path)?;

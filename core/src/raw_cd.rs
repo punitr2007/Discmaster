@@ -193,7 +193,7 @@ pub fn vcd_tracks(device: &str) -> Result<Vec<RawTrack>> {
         .filter(|w| w[0].1 && w[1].0 > w[0].0)
         .map(|w| {
             let dev = dev.clone();
-            RawTrack::new(w[0].0, w[1].0, CHUNK, Box::new(move |lba, n, out| read_cd(&*dev, lba, n, out)))
+            RawTrack::new(w[0].0, w[1].0, CHUNK, SECTOR_SIZE, Box::new(move |lba, n, out| read_cd(&*dev, lba, n, out)))
         })
         .collect())
 }

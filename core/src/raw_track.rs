@@ -2,8 +2,6 @@
 
 use std::io::{self, Read};
 
-use crate::sector::SECTOR_SIZE;
-
 pub enum Fail {
     /// These sectors cannot be read; others may be fine.
     Sectors,
@@ -14,14 +12,15 @@ pub enum Fail {
 /// Win32 errors that mean the disc or drive is gone: NOT_READY, DEV_NOT_EXIST, NO_SUCH_DEVICE,
 /// FILE_INVALID (other disc), MEDIA_CHANGED, NO_MEDIA_IN_DRIVE, DEVICE_NOT_CONNECTED.
 const GONE: [i32; 7] = [21, 55, 433, 1006, 1110, 1112, 1167];
+/// Linux errors that mean the same: ENXIO, ENODEV, ENOMEDIUM.
+const GONE_LINUX: [i32; 3] = [6, 19, 123];
 
 impl From<io::Error> for Fail {
     fn from(e: io::Error) -> Self {
-        if cfg!(any(windows, feature = "fake-drive")) && e.raw_os_error().is_some_and(|c| GONE.contains(&c)) {
-            Fail::Drive(e)
-        } else {
-            Fail::Sectors
-        }
+        let code = e.raw_os_error();
+        let gone = (cfg!(any(windows, feature = "fake-drive")) && code.is_some_and(|c| GONE.contains(&c)))
+            || (cfg!(target_os = "linux") && code.is_some_and(|c| GONE_LINUX.contains(&c)));
+        if gone { Fail::Drive(e) } else { Fail::Sectors }
     }
 }
 
@@ -37,14 +36,16 @@ pub struct RawTrack {
     careful_until: u32,
     /// Sectors per command.
     chunk: u32,
+    /// Bytes per sector: 2352 raw, 2048 for data discs.
+    sector: usize,
     buf: Vec<u8>,
     pos: usize,
     pub bad: u32,
 }
 
 impl RawTrack {
-    pub fn new(start: u32, end: u32, chunk: u32, read: ReadSectors) -> Self {
-        Self { read, lba: start, end, careful_until: 0, chunk, buf: Vec::new(), pos: 0, bad: 0 }
+    pub fn new(start: u32, end: u32, chunk: u32, sector: usize, read: ReadSectors) -> Self {
+        Self { read, lba: start, end, careful_until: 0, chunk, sector, buf: Vec::new(), pos: 0, bad: 0 }
     }
 
     pub fn sectors(&self) -> u64 {
@@ -54,7 +55,7 @@ impl RawTrack {
     fn fill(&mut self) -> io::Result<()> {
         let n = if self.lba < self.careful_until { 1 } else { self.chunk.min(self.end - self.lba) };
         self.pos = 0;
-        self.buf.resize(n as usize * SECTOR_SIZE, 0);
+        self.buf.resize(n as usize * self.sector, 0);
         match (self.read)(self.lba, n, &mut self.buf) {
             Ok(()) => {}
             Err(_) if n > 1 => {
@@ -92,6 +93,7 @@ impl Read for RawTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sector::SECTOR_SIZE;
 
     #[test]
     fn loses_only_the_bad_sectors() {
@@ -100,6 +102,7 @@ mod tests {
             100,
             200,
             26,
+            SECTOR_SIZE,
             Box::new(|lba, n, out| {
                 if (lba..lba + n).any(|s| s == 110 || s == 140) {
                     return Err(Fail::Sectors);
@@ -119,12 +122,23 @@ mod tests {
         }
     }
 
+    /// The fake drive reports a pulled disc the Windows way, so Linux's codes need their own check.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_no_disc_errors_stop_the_read() {
+        for gone in [6, 19, 123] {
+            assert!(matches!(Fail::from(io::Error::from_raw_os_error(gone)), Fail::Drive(_)), "errno {gone}");
+        }
+        assert!(matches!(Fail::from(io::Error::from_raw_os_error(5)), Fail::Sectors), "EIO is a bad sector");
+    }
+
     #[test]
     fn removed_disc_is_an_error_not_a_short_file() {
         let mut t = RawTrack::new(
             0,
             100,
             26,
+            SECTOR_SIZE,
             Box::new(|lba, _, _| if lba < 50 { Ok(()) } else { Err(Fail::Drive(io::Error::other("gone"))) }),
         );
         assert!(t.read_to_end(&mut Vec::new()).is_err());

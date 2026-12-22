@@ -43,7 +43,7 @@ fn audio_cd_is_copied_exactly() {
     let tracks = [pcm(90, 1), pcm(41, 2), pcm(5, 3)]; // not multiples of the read size
     fake::audio_cd(&d, &tracks).unwrap();
     let drive = fake::drive(&d);
-    assert_eq!(rip::detect(None, Some(&drive.device)), Some(Disc { kind: DiscKind::AudioCd, tracks: 3 }));
+    assert_eq!(rip::detect(None, Some(&drive.device)), Some(Disc { kind: DiscKind::AudioCd, tracks: 3, bytes: 0 }));
     let toc = cdda::read_toc(&drive.device).unwrap();
     assert_eq!(
         toc.iter().map(|t| (t.number, t.start_lba, t.sectors)).collect::<Vec<_>>(),
@@ -142,4 +142,52 @@ fn locked_disc_folders_are_remounted_readable() {
     assert!(matches!(r, Err(Error::EncryptedDvd)), "the VOB was read after remounting: {r:?}");
     assert!(log.iter().any(|l| l.contains("Mounting it again")), "{log:?}");
     assert_eq!(std::fs::metadata(&video_ts).unwrap().permissions().mode() & 0o777, 0o555);
+}
+
+/// A 40-sector data disc labelled `label`: ISO 9660 descriptor at 16, El Torito boot record at 17.
+fn iso(label: &str) -> Vec<u8> {
+    let mut d: Vec<u8> = (0..40 * 2048).map(|i| (i % 251) as u8).collect();
+    d[16 * 2048 + 1..16 * 2048 + 6].copy_from_slice(b"CD001");
+    let mut name = [b' '; 32];
+    name[..label.len()].copy_from_slice(label.as_bytes());
+    d[16 * 2048 + 40..16 * 2048 + 72].copy_from_slice(&name);
+    d[17 * 2048 + 1..17 * 2048 + 6].copy_from_slice(b"CD001");
+    d[17 * 2048 + 7..17 * 2048 + 30].copy_from_slice(b"EL TORITO SPECIFICATION");
+    d
+}
+
+#[test]
+fn data_disc_is_saved_as_an_exact_iso() {
+    let d = fake::temp_dir("fake-data");
+    let want = iso("WIN_SETUP");
+    fake::data_disc(&d, &want).unwrap();
+    let drive = fake::drive(&d);
+    assert_eq!(
+        rip::detect(drive.mount.as_deref(), Some(&drive.device)),
+        Some(Disc { kind: DiscKind::Data, tracks: 1, bytes: 40 * 2048 })
+    );
+    assert_eq!(rip::detect(None, Some(&drive.device)), None, "unmounted: it may be a Video CD or DVD, so mount first");
+
+    let (files, log) = rip(&d, AudioFormat::Mp3);
+    assert_eq!(files.unwrap(), [d.join("out/WIN_SETUP.iso")]);
+    assert!(std::fs::read(d.join("out/WIN_SETUP.iso")).unwrap() == want, "byte-for-byte copy");
+    assert!(log.iter().any(|l| l.contains("bootable") && !l.contains("not bootable")), "{log:?}");
+    assert!(warnings(&log).is_empty(), "{log:?}");
+}
+
+#[test]
+fn data_disc_damage_and_removal() {
+    let d = fake::temp_dir("fake-data-bad");
+    let mut want = iso("BACKUP");
+    fake::data_disc(&d, &want).unwrap();
+    std::fs::write(d.join("faults"), "bad 30\nbad 31\n").unwrap();
+    want[30 * 2048..32 * 2048].fill(0);
+    let (files, log) = rip(&d, AudioFormat::Mp3);
+    assert!(std::fs::read(&files.unwrap()[0]).unwrap() == want, "only sectors 30 and 31 are zeros");
+    assert!(warnings(&log).iter().any(|w| w.contains("2 unreadable sectors")), "{log:?}");
+
+    std::fs::remove_dir_all(d.join("out")).unwrap();
+    std::fs::write(d.join("faults"), "removed-at 20").unwrap();
+    assert!(rip(&d, AudioFormat::Mp3).0.is_err(), "a pulled disc is an error, not a zero-filled ISO");
+    assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 0, "no partial file is left");
 }

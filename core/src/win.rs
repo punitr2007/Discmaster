@@ -13,6 +13,7 @@ const FILE_SHARE_WRITE: u32 = 2;
 const OPEN_EXISTING: u32 = 3;
 pub const DRIVE_CDROM: u32 = 5;
 const IOCTL_STORAGE_EJECT_MEDIA: u32 = 0x002D_4808;
+const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007_405C;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -97,6 +98,13 @@ impl Drop for Device {
 /// Open the tray of `drive` (`D:`).
 pub fn eject(drive: &str) -> io::Result<()> {
     Device::open(drive)?.ioctl(IOCTL_STORAGE_EJECT_MEDIA, &[], &mut []).map(|_| ())
+}
+
+/// Size in bytes of the disc in `drive` (`D:`).
+pub fn disc_length(drive: &str) -> io::Result<u64> {
+    let mut len = [0u8; 8]; // GET_LENGTH_INFORMATION: one LARGE_INTEGER
+    Device::open(drive)?.ioctl(IOCTL_DISK_GET_LENGTH_INFO, &[], &mut len)?;
+    u64::try_from(i64::from_le_bytes(len)).map_err(io::Error::other)
 }
 
 /// Drive roots such as `D:\` whose type is CD-ROM.

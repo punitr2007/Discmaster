@@ -2,11 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-/// `~/Videos/DiscMaster` or `~/Music/DiscMaster`.
+/// `~/Videos/DiscMaster`, `~/Music/DiscMaster` or `~/Documents/DiscMaster`, by what is being saved.
 // shortcut: assumes the English folder names, read XDG user dirs / known folders if localized ones matter.
-pub fn default_folder(audio: bool) -> PathBuf {
-    let home = std::env::home_dir().unwrap_or_default();
-    home.join(if audio { "Music" } else { "Videos" }).join("DiscMaster")
+pub fn default_folder(kind: &str) -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join(kind).join("DiscMaster")
 }
 
 /// A folder under `base` that does not exist yet, so a second disc never overwrites the first.

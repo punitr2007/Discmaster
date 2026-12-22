@@ -7,6 +7,7 @@
 //! - `not-mounted`: if this file exists, the disc must be mounted first.
 //!   Mounting also makes every folder under `files/` readable, as `dmode=0555` does for a real disc.
 //! - `ejected`: if this file exists, the tray is open and there is no disc.
+//! - `disc.iso`: a data disc instead (2048-byte sectors); faults then count in those sectors.
 //! - `faults`: one problem per line: `bad SECTOR`, `flaky SECTOR TIMES` or `removed-at SECTOR`.
 //!
 //! The device name is `fake:FOLDER`. The fake answers at the lowest level (SCSI commands on Linux,
@@ -111,6 +112,72 @@ fn readable_dirs(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The `faults` file: (bad sectors, flaky sectors with their failure counts, removed-at sector).
+fn faults(dir: &Path) -> io::Result<(HashSet<u32>, HashMap<u32, u32>, u32)> {
+    let (mut bad, mut flaky, mut removed_at) = (HashSet::new(), HashMap::new(), u32::MAX);
+    for line in std::fs::read_to_string(dir.join("faults")).unwrap_or_default().lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let num =
+            |i: usize| words.get(i).and_then(|w| w.parse().ok()).ok_or_else(|| io::Error::other(format!("bad fault: {line}")));
+        match words.first() {
+            Some(&"bad") => drop(bad.insert(num(1)?)),
+            Some(&"flaky") => drop(flaky.insert(num(1)?, num(2)?)),
+            Some(&"removed-at") => removed_at = num(1)?,
+            None => {}
+            Some(_) => return Err(io::Error::other(format!("unknown fault: {line}"))),
+        }
+    }
+    Ok((bad, flaky, removed_at))
+}
+
+/// A data disc: `disc.iso` holds its 2048-byte sectors, and faults count in those sectors.
+pub(crate) struct FakeData {
+    iso: Vec<u8>,
+    bad: HashSet<u32>,
+    removed_at: u32,
+}
+
+pub(crate) fn open_data(device: &str) -> Option<io::Result<FakeData>> {
+    let dir = Path::new(device.strip_prefix(PREFIX)?);
+    let load = || {
+        if dir.join("ejected").exists() {
+            return Err(io::Error::other("no disc in the drive"));
+        }
+        let (bad, _, removed_at) = faults(dir)?;
+        Ok(FakeData { iso: std::fs::read(dir.join("disc.iso"))?, bad, removed_at })
+    };
+    Some(load())
+}
+
+impl crate::data::Source for FakeData {
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.iso.len() as u64)
+    }
+
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        let s = crate::data::SECTOR as u64;
+        let sectors = (offset / s) as u32..((offset + buf.len() as u64).div_ceil(s)) as u32;
+        if sectors.end > self.removed_at {
+            return Err(io::Error::from_raw_os_error(21)); // NOT_READY, as on Windows
+        }
+        if sectors.clone().any(|n| self.bad.contains(&n)) {
+            return Err(io::Error::from_raw_os_error(5)); // EIO / ACCESS_DENIED: a plain read error
+        }
+        let start = usize::try_from(offset).map_err(io::Error::other)?;
+        let part = self.iso.get(start..start + buf.len()).ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        buf.copy_from_slice(part);
+        Ok(())
+    }
+}
+
+/// A data disc holding `iso` (whole 2048-byte sectors), mounted with one file on it.
+pub fn data_disc(dir: &Path, iso: &[u8]) -> io::Result<()> {
+    assert_eq!(iso.len() % crate::data::SECTOR, 0, "an ISO is whole sectors");
+    std::fs::create_dir_all(dir.join("files"))?;
+    std::fs::write(dir.join("files/setup.exe"), b"MZ")?;
+    std::fs::write(dir.join("disc.iso"), iso)
+}
+
 impl FakeDrive {
     /// `None` when `device` is a real drive.
     pub(crate) fn open(device: &str) -> Option<io::Result<Self>> {
@@ -130,19 +197,7 @@ impl FakeDrive {
             flaky: RefCell::default(),
             removed_at: u32::MAX,
         };
-        for line in std::fs::read_to_string(dir.join("faults")).unwrap_or_default().lines() {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            let num = |i: usize| {
-                words.get(i).and_then(|w| w.parse().ok()).ok_or_else(|| io::Error::other(format!("bad fault: {line}")))
-            };
-            match words.first() {
-                Some(&"bad") => drop(drive.bad.insert(num(1)?)),
-                Some(&"flaky") => drop(drive.flaky.get_mut().insert(num(1)?, num(2)?)),
-                Some(&"removed-at") => drive.removed_at = num(1)?,
-                None => {}
-                Some(_) => return Err(io::Error::other(format!("unknown fault: {line}"))),
-            }
-        }
+        (drive.bad, *drive.flaky.get_mut(), drive.removed_at) = faults(dir)?;
         Ok(drive)
     }
 

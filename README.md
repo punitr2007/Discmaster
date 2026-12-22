@@ -42,6 +42,7 @@ The program is not code-signed yet, so Windows SmartScreen may warn you. Choose 
 | Video CD | One MP4 per track, with stutter and sync problems repaired |
 | DVD | One MP4 of the main movie |
 | Audio CD | MP3, FLAC, WAV or AAC, one file per track |
+| Data disc: software, Windows setup, backups | An exact ISO image that PowerISO, Windows, virtual machines and burning tools can open |
 | BIN/CUE or TOC disc image | One file per track: WAV audio, MPEG video |
 | Raw Video CD image, or a `.DAT` copied from a disc | One repaired video |
 | A video that stutters or drifts out of sync | A repaired copy |
@@ -58,6 +59,7 @@ The program is not code-signed yet, so Windows SmartScreen may warn you. Choose 
 - Only the unreadable sectors are skipped. The log says how many, and roughly how much audio or video that is.
 - If one track cannot be read at all, the other tracks are still saved.
 - If a DVD stops being readable partway, you keep what was read, and the log says where it stops.
+- A data disc's ISO is a sector-by-sector copy, so setup discs stay bootable. Unreadable sectors are saved as zeros and counted in the log; a disc pulled out mid-copy is reported as an error, never saved as a broken ISO.
 
 **It repairs what old discs get wrong.**
 - Video CD timestamps that make modern players stutter or freeze are rebuilt.
@@ -77,6 +79,8 @@ The program is not code-signed yet, so Windows SmartScreen may warn you. Choose 
 ## Limits
 
 - Copy-protected (CSS) DVDs cannot be ripped.
+- Copy-protected game discs (SafeDisc, SecuROM and similar) save as ISOs, but their protection checks fail.
+- On CDs that mix music and data, the ISO holds the data part only.
 - Without cd-paranoia support in the drive, Audio CDs are read without error correction. Unreadable parts become silence and are listed in the log.
 - DiscMaster does not burn discs.
 - On Linux with Wayland, use **Open file** instead of drag and drop.
@@ -89,6 +93,8 @@ The program is not code-signed yet, so Windows SmartScreen may warn you. Choose 
 discmaster drives
 discmaster rip /dev/sr0 -o ~/Videos/wedding            # finds the disc type itself
 discmaster rip D: --type cd --format flac -o Music
+discmaster rip D: --type data -o Backups                # any disc, as an ISO image
+discmaster eject D:
 discmaster split album.cue -o tracks
 discmaster xa track1.bin track2.bin -o movie.mp4
 discmaster fix stutter.mpg -o fixed.mp4
