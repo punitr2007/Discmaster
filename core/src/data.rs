@@ -64,6 +64,10 @@ fn open(device: &str) -> io::Result<Box<dyn Source>> {
 
 /// `uncached`: every read comes from the disc, never from memory (O_DIRECT, FILE_FLAG_NO_BUFFERING).
 /// Such reads need offsets, lengths and buffers aligned to 4096 bytes.
+pub(crate) fn open_uncached(device: &str) -> io::Result<Box<dyn Source>> {
+    open_with(device, true)
+}
+
 fn open_with(device: &str, uncached: bool) -> io::Result<Box<dyn Source>> {
     #[cfg(feature = "fake-drive")]
     if let Some(fake) = crate::fake_drive::open_data(device) {
@@ -179,6 +183,11 @@ pub fn probe(device: &str) -> Option<u64> {
     let src = open(device).ok()?;
     header(&*src).ok().filter(|h| h.filesystem)?;
     src.size().ok()
+}
+
+/// Size in bytes of the disc in `device`, whatever it holds.
+pub(crate) fn size(device: &str) -> Option<u64> {
+    open(device).ok()?.size().ok().filter(|s| *s > 0)
 }
 
 /// A label that is safe as a file name on Windows and Linux.

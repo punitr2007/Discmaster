@@ -41,24 +41,33 @@ fn open(device: &str) -> Result<Box<dyn Port>> {
     Err(Error::Parse(format!("{device} is not a fake drive.")))
 }
 
-pub fn read_toc(device: &str) -> Result<Vec<CdTrack>> {
+/// All tracks and the lead-out sector.
+pub(crate) fn full_toc(device: &str) -> Result<(Vec<crate::map::TocTrack>, u32)> {
     // CDROM_TOC: Length[2], FirstTrack, LastTrack, then 100 × TRACK_DATA (8 bytes each).
     let mut toc = [0u8; 4 + 100 * 8];
     open(device)?.ioctl(IOCTL_CDROM_READ_TOC, &[], &mut toc).at(Path::new(device))?;
     let (first, last) = (toc[2], toc[3]);
     if first == 0 || last < first || last > 99 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let entry = |i: usize| &toc[4 + i * 8..12 + i * 8];
     // TRACK_DATA.Address is MSF [0, M, S, F] including the 2-second (150-frame) lead-in.
     let lba = |e: &[u8]| ((u32::from(e[5]) * 60 + u32::from(e[6])) * 75 + u32::from(e[7])).saturating_sub(150);
     let count = usize::from(last - first) + 1;
-    Ok((0..count)
-        .filter(|&i| entry(i)[1] & 0x04 == 0) // Control bit 2 set = data track
-        .map(|i| {
-            let (start, next) = (lba(entry(i)), lba(entry(i + 1))); // entry(count) is the lead-out
-            CdTrack { number: u32::from(entry(i)[2]), start_lba: start, sectors: next.saturating_sub(start) }
-        })
+    let tracks = (0..count)
+        .map(|i| crate::map::TocTrack { number: entry(i)[2], start: lba(entry(i)), audio: entry(i)[1] & 0x04 == 0 })
+        .collect();
+    Ok((tracks, lba(entry(count)))) // entry(count) is the lead-out
+}
+
+pub fn read_toc(device: &str) -> Result<Vec<CdTrack>> {
+    let (tracks, lead_out) = full_toc(device)?;
+    let ends: Vec<u32> = tracks.iter().skip(1).map(|t| t.start).chain([lead_out]).collect();
+    Ok(tracks
+        .iter()
+        .zip(ends)
+        .filter(|(t, _)| t.audio)
+        .map(|(t, end)| CdTrack { number: u32::from(t.number), start_lba: t.start, sectors: end.saturating_sub(t.start) })
         .collect())
 }
 

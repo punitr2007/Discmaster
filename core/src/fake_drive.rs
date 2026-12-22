@@ -8,7 +8,8 @@
 //!   Mounting also makes every folder under `files/` readable, as `dmode=0555` does for a real disc.
 //! - `ejected`: if this file exists, the tray is open and there is no disc.
 //! - `disc.iso`: a data disc instead (2048-byte sectors); faults then count in those sectors.
-//! - `faults`: one problem per line: `bad SECTOR`, `flaky SECTOR TIMES` or `removed-at SECTOR`.
+//! - `faults`: one problem per line: `bad SECTOR`, `flaky SECTOR TIMES`, `slow SECTOR MILLISECONDS`
+//!   or `removed-at SECTOR`.
 //!
 //! The device name is `fake:FOLDER`. The fake answers at the lowest level (SCSI commands on Linux,
 //! DeviceIoControl for Windows), so all code above that is the real code. It behaves as those
@@ -35,6 +36,7 @@ pub struct FakeDrive {
     bin: Vec<u8>,
     bad: HashSet<u32>,
     flaky: RefCell<HashMap<u32, u32>>,
+    slow: HashMap<u32, u64>,
     removed_at: u32,
 }
 
@@ -112,9 +114,27 @@ fn readable_dirs(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The `faults` file: (bad sectors, flaky sectors with their failure counts, removed-at sector).
-fn faults(dir: &Path) -> io::Result<(HashSet<u32>, HashMap<u32, u32>, u32)> {
-    let (mut bad, mut flaky, mut removed_at) = (HashSet::new(), HashMap::new(), u32::MAX);
+/// The `faults` file.
+#[derive(Default)]
+struct Faults {
+    bad: HashSet<u32>,
+    /// Sector → how many more reads fail.
+    flaky: HashMap<u32, u32>,
+    /// Sector → milliseconds a read touching it takes.
+    slow: HashMap<u32, u64>,
+    removed_at: u32,
+}
+
+impl Faults {
+    /// Wait as a worn spot would make the drive wait.
+    fn delay(&self, sectors: std::ops::Range<u32>) {
+        let ms = sectors.filter_map(|s| self.slow.get(&s)).max().copied().unwrap_or(0);
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+fn faults(dir: &Path) -> io::Result<Faults> {
+    let (mut bad, mut flaky, mut slow, mut removed_at) = (HashSet::new(), HashMap::new(), HashMap::new(), u32::MAX);
     for line in std::fs::read_to_string(dir.join("faults")).unwrap_or_default().lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let num =
@@ -123,18 +143,18 @@ fn faults(dir: &Path) -> io::Result<(HashSet<u32>, HashMap<u32, u32>, u32)> {
             Some(&"bad") => drop(bad.insert(num(1)?)),
             Some(&"flaky") => drop(flaky.insert(num(1)?, num(2)?)),
             Some(&"removed-at") => removed_at = num(1)?,
+            Some(&"slow") => drop(slow.insert(num(1)?, u64::from(num(2)?))),
             None => {}
             Some(_) => return Err(io::Error::other(format!("unknown fault: {line}"))),
         }
     }
-    Ok((bad, flaky, removed_at))
+    Ok(Faults { bad, flaky, slow, removed_at })
 }
 
 /// A data disc: `disc.iso` holds its 2048-byte sectors, and faults count in those sectors.
 pub(crate) struct FakeData {
     iso: Vec<u8>,
-    bad: HashSet<u32>,
-    removed_at: u32,
+    faults: Faults,
 }
 
 pub(crate) fn open_data(device: &str) -> Option<io::Result<FakeData>> {
@@ -143,11 +163,11 @@ pub(crate) fn open_data(device: &str) -> Option<io::Result<FakeData>> {
         if dir.join("ejected").exists() {
             return Err(io::Error::other("no disc in the drive"));
         }
-        let (bad, _, removed_at) = faults(dir)?;
+        let faults = faults(dir)?;
         // A disc without `disc.iso` (an Audio CD) opens like a real one but has no data sectors to read.
         let iso = std::fs::read(dir.join("disc.iso"))
             .or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(Vec::new()) } else { Err(e) })?;
-        Ok(FakeData { iso, bad, removed_at })
+        Ok(FakeData { iso, faults })
     };
     Some(load())
 }
@@ -160,10 +180,11 @@ impl crate::data::Source for FakeData {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         let s = crate::data::SECTOR as u64;
         let sectors = (offset / s) as u32..((offset + buf.len() as u64).div_ceil(s)) as u32;
-        if sectors.end > self.removed_at {
+        self.faults.delay(sectors.clone());
+        if sectors.end > self.faults.removed_at {
             return Err(io::Error::from_raw_os_error(21)); // NOT_READY, as on Windows
         }
-        if sectors.clone().any(|n| self.bad.contains(&n)) {
+        if sectors.clone().any(|n| self.faults.bad.contains(&n)) {
             return Err(io::Error::from_raw_os_error(5)); // EIO / ACCESS_DENIED: a plain read error
         }
         let start = usize::try_from(offset).map_err(io::Error::other)?;
@@ -199,8 +220,10 @@ impl FakeDrive {
             bad: HashSet::new(),
             flaky: RefCell::default(),
             removed_at: u32::MAX,
+            slow: HashMap::new(),
         };
-        (drive.bad, *drive.flaky.get_mut(), drive.removed_at) = faults(dir)?;
+        let f = faults(dir)?;
+        (drive.bad, *drive.flaky.get_mut(), drive.slow, drive.removed_at) = (f.bad, f.flaky, f.slow, f.removed_at);
         Ok(drive)
     }
 
@@ -216,6 +239,9 @@ impl FakeDrive {
         if count == 0 || range.end > self.end() || out.len() != count as usize * SECTOR_SIZE || out.len() > 65536 {
             return Err(Problem::WrongRequest);
         }
+        std::thread::sleep(std::time::Duration::from_millis(
+            range.clone().filter_map(|s| self.slow.get(&s)).max().copied().unwrap_or(0),
+        ));
         for lba in range {
             if self.bad.contains(&lba) {
                 return Err(Problem::Unreadable);

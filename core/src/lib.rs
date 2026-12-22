@@ -15,6 +15,7 @@ pub mod fake_drive;
 pub mod ffmpeg;
 pub mod job;
 pub mod launcher;
+pub mod map;
 #[cfg(not(windows))]
 mod raw_cd;
 mod raw_track;

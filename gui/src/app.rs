@@ -760,6 +760,32 @@ mod tests {
         assert!(!d.join("out/Audio CD (2)").exists(), "no empty folder is left");
     }
 
+    #[test]
+    fn disc_map_shows_layout_and_damage() {
+        let d = temp("map");
+        let iso: Vec<u8> = (0..50_000 * 2048).map(|i| (i % 251) as u8).collect();
+        fake::data_disc(&d, &iso).unwrap();
+        // A ring of unreadable sectors and a worn, slow area.
+        let mut faults: String = (30_000..30_600).step_by(16).map(|s| format!("bad {s}\n")).collect();
+        faults += &(12_000..12_800).step_by(16).map(|s| format!("slow {s} 60\n")).collect::<String>();
+        std::fs::write(d.join("faults"), faults).unwrap();
+        let mut h = harness(&d);
+        insert(&mut h, &d);
+        h.state_mut().show_advanced = true;
+        h.state_mut().adv.tab = Tab::Map;
+        h.run_steps(3);
+        h.get_by_label("Read disc layout").click();
+        h.run_steps(2);
+        wait(&mut h, "layout", |a| a.running.is_none());
+        h.get_by_label_contains("Scan health").click();
+        h.run_steps(2);
+        wait(&mut h, "scan", |a| a.running.is_none());
+        let (_, slow, bad) = h.state().adv.disc.lock().unwrap().scan.as_ref().unwrap().counts();
+        assert!(slow > 0 && bad > 0, "slow {slow}, unreadable {bad}");
+        h.get_by_label_contains("% unreadable");
+        shot(&mut h, "8-disc-map");
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn mount_button_makes_a_video_cd_usable() {

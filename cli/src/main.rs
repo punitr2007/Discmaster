@@ -10,7 +10,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use discmaster_core::convert::{self, AudioFormat, VideoPreset};
 use discmaster_core::rip::{self, DiscKind};
-use discmaster_core::{Error, Job, ProgressEvent, Result, cue, data, drives, ffmpeg, launcher, toc};
+use discmaster_core::{Error, Job, ProgressEvent, Result, cue, data, drives, ffmpeg, launcher, map, toc};
 
 /// Rip and recover Video CD, DVD and Audio CD. Existing output files are overwritten.
 #[derive(Parser)]
@@ -100,6 +100,13 @@ enum Cmd {
     Eject { drive: String },
     /// Time how fast the drive reads the disc in it (data CDs and DVDs).
     Speed { drive: String },
+    /// Show where the data sits on the disc; with --scan, also which parts read slowly or not at all.
+    Map {
+        drive: String,
+        /// Read the whole disc and time every part.
+        #[arg(long)]
+        scan: bool,
+    },
     /// Show ffprobe stream information as JSON.
     Probe { file: PathBuf },
 }
@@ -250,6 +257,42 @@ fn main() -> anyhow::Result<ExitCode> {
                 }
             }
             ExitCode::SUCCESS
+        }
+        Cmd::Map { drive, scan } => {
+            let device = resolve_drive(&drive).1.unwrap_or(drive);
+            let m = map::layout(&device)?;
+            println!(
+                "{} sectors used of a standard {} sectors ({:.0}%), out to {:.1} mm",
+                m.used,
+                m.capacity,
+                f64::from(m.used) * 100.0 / f64::from(m.capacity),
+                m.radius_mm(m.used)
+            );
+            for r in &m.regions {
+                println!("  {}: {:.1} to {:.1} mm", r.name, m.radius_mm(r.start), m.radius_mm(r.end));
+            }
+            if !scan {
+                return Ok(ExitCode::SUCCESS);
+            }
+            let s = map::Scan::new(&m);
+            let (mm, ss) = (m.clone(), s.clone());
+            let code = run_job(json, &cancel, move |j| map::scan(&device, &mm, &ss, j).map(|()| Vec::new()));
+            // Results by ring, inner to outer.
+            let cells = s.cells.lock().map(|c| c.clone()).unwrap_or_default();
+            let (inner, outer) = (m.inner_mm(), m.radius_mm(m.used));
+            for z in 0..10u8 {
+                let (a, b) = (inner + (outer - inner) * f32::from(z) / 10.0, inner + (outer - inner) * f32::from(z + 1) / 10.0);
+                let (s0, s1) = (m.sector_at(a) / s.cell, m.sector_at(b).div_ceil(s.cell));
+                let ring: Vec<_> = cells.iter().skip(s0 as usize).take((s1 - s0) as usize).collect();
+                let n = |h| ring.iter().filter(|c| ***c == h).count();
+                println!(
+                    "  {a:4.1}-{b:4.1} mm: {} fine, {} slow, {} unreadable",
+                    n(map::Health::Good),
+                    n(map::Health::Slow),
+                    n(map::Health::Unreadable)
+                );
+            }
+            code
         }
         Cmd::Speed { drive } => {
             let device = resolve_drive(&drive).1.unwrap_or(drive);
