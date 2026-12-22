@@ -58,10 +58,12 @@ pub struct Running {
     folder: PathBuf,
     /// The folder was made for this job, so remove it again if it stays empty.
     own_folder: bool,
+    /// The drive this job read from, offered for ejecting when it finishes.
+    device: Option<String>,
 }
 
 pub enum Outcome {
-    Done { files: usize, warnings: usize, folder: PathBuf },
+    Done { files: usize, warnings: usize, folder: PathBuf, device: Option<String> },
     Cancelled,
     Failed(String),
 }
@@ -210,6 +212,7 @@ impl App {
             warnings: 0,
             folder,
             own_folder,
+            device: None,
         });
     }
 
@@ -270,7 +273,7 @@ impl App {
                 self.rescan(); // a mount, not a conversion
                 None
             }
-            Ok(files) => Some(Outcome::Done { files: files.len(), warnings: r.warnings, folder: r.folder }),
+            Ok(files) => Some(Outcome::Done { files: files.len(), warnings: r.warnings, folder: r.folder, device: r.device }),
             Err(e) => {
                 if r.own_folder {
                     let _ = std::fs::remove_dir(&r.folder); // only succeeds when empty
@@ -375,12 +378,15 @@ impl App {
     fn start_simple(&mut self, src: Source) {
         let audio_disc = src.disc.is_some_and(|d| d.kind == DiscKind::AudioCd);
         let out = os::fresh_folder(&self.base_folder(audio_disc), &src.name);
-        let (video, audio, dir) = (self.video, self.audio, out.clone());
+        let (video, audio, dir, device) = (self.video, self.audio, out.clone(), src.device.clone());
         self.start(&format!("Ripping {}", src.name), out, true, move |job| match (&src.file, src.disc) {
             (Some(f), _) => rip::recover_file(f, &dir, video, job),
             (None, Some(d)) => rip::rip_disc(d.kind, src.mount.as_deref(), src.device.as_deref(), &dir, video, audio, job),
             (None, None) => Err(discmaster_core::Error::Parse("No disc recognised.".into())),
         });
+        if let Some(r) = &mut self.running {
+            r.device = device;
+        }
     }
 
     fn simple_ui(&mut self, ui: &mut Ui) {
@@ -552,7 +558,7 @@ impl App {
             let eta = r.eta.map(|s| format!("About {}:{:02} left in this step.", s / 60, s % 60)).unwrap_or_default();
             ui.weak(format!("{step}{eta}"));
         } else {
-            let (mut open, mut show_log) = (None, false);
+            let (mut open, mut show_log, mut eject) = (None, false, None);
             ui.horizontal_wrapped(|ui| match &self.outcome {
                 None => {
                     ui.weak("Ready.");
@@ -560,10 +566,13 @@ impl App {
                 Some(Outcome::Cancelled) => {
                     ui.label("Cancelled. Unfinished files were removed.");
                 }
-                Some(Outcome::Done { files, warnings, folder }) => {
+                Some(Outcome::Done { files, warnings, folder, device }) => {
                     ui.strong(format!("Finished: {} saved.", count(*files, "file")));
                     if ui.button("Open folder").clicked() {
                         open = Some(folder.clone());
+                    }
+                    if device.is_some() && ui.button("Eject disc").clicked() {
+                        eject.clone_from(device);
                     }
                     if *warnings > 0 {
                         ui.colored_label(ui.visuals().warn_fg_color, format!("{}, see the log.", count(*warnings, "problem")));
@@ -577,6 +586,9 @@ impl App {
             });
             if let Some(Err(e)) = open.map(|f| os::open(&f)) {
                 self.outcome = Some(Outcome::Failed(format!("Could not open the folder: {e}")));
+            }
+            if let Some(dev) = eject {
+                self.start("Ejecting disc", PathBuf::new(), false, move |_| drives::eject(&dev).map(|()| Vec::new()));
             }
             if show_log {
                 self.show_advanced = true;
@@ -711,6 +723,12 @@ mod tests {
         h.run_steps(2);
         wait(&mut h, "rip", |a| a.running.is_none());
         h.get_by_label("Finished: 2 files saved.");
+        h.get_by_label("Eject disc").click();
+        h.run_steps(2);
+        wait(&mut h, "eject", |a| a.running.is_none());
+        assert!(d.join("ejected").exists(), "the tray was opened");
+        std::fs::remove_file(d.join("ejected")).unwrap(); // put the disc back
+        insert(&mut h, &d);
         assert_eq!(std::fs::read(d.join("out/Audio CD/Track_02.wav")).unwrap()[44..], vec![9; 2352 * 80]);
 
         std::fs::write(d.join("faults"), "removed-at 10").unwrap();
@@ -857,6 +875,7 @@ mod tests {
             warnings: 0,
             folder: PathBuf::new(),
             own_folder: false,
+            device: None,
         };
         r.advance(1.0); // track ripped
         r.advance(0.1); // now encoding the same track

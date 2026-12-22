@@ -96,6 +96,8 @@ enum Cmd {
     },
     /// Add DiscMaster to the app menu (Start menu on Windows). Run it again after moving the program.
     Install,
+    /// Open the drive tray (on Linux the disc is unmounted first).
+    Eject { drive: String },
     /// Show ffprobe stream information as JSON.
     Probe { file: PathBuf },
 }
@@ -242,6 +244,10 @@ fn main() -> anyhow::Result<ExitCode> {
                     println!("{}\t{}\t{mount}", d.device, d.name);
                 }
             }
+            ExitCode::SUCCESS
+        }
+        Cmd::Eject { drive } => {
+            drives::eject(&resolve_drive(&drive).1.unwrap_or(drive))?;
             ExitCode::SUCCESS
         }
         Cmd::Install => {

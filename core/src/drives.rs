@@ -92,6 +92,22 @@ fn udisks(args: &[&str]) -> crate::Result<()> {
     Err(crate::Error::ToolFailed { tool: tool.into(), stderr_tail: String::from_utf8_lossy(&out.stderr).into_owned() })
 }
 
+/// Open the drive tray. On Linux the disc is unmounted first.
+pub fn eject(device: &str) -> crate::Result<()> {
+    use crate::error::IoAt;
+    #[cfg(feature = "fake-drive")]
+    if let Some(result) = crate::fake_drive::eject(device) {
+        return Ok(result?);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = udisks(&["unmount", "--no-user-interaction", "-b", device]); // fails harmlessly when not mounted
+        crate::raw_cd::eject(device).at(std::path::Path::new(device))
+    }
+    #[cfg(windows)]
+    crate::win::eject(device).at(std::path::Path::new(device))
+}
+
 /// Mount point of `device` in /proc/mounts text (fields escape spaces as `\040`).
 #[cfg(not(windows))]
 fn mount_point(mounts: &str, device: &str) -> Option<PathBuf> {

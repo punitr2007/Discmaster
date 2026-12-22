@@ -17,6 +17,7 @@ use crate::{Error, Result};
 const CDROMREADTOCHDR: c_ulong = 0x5305;
 const CDROMREADTOCENTRY: c_ulong = 0x5306;
 const SG_IO: c_ulong = 0x2285;
+const CDROMEJECT: c_ulong = 0x5309;
 pub const LEAD_OUT: u8 = 0xAA;
 /// Sectors per command: 26 x 2352 B stays under the 64 KiB limit of USB drives.
 const CHUNK: u32 = 26;
@@ -161,6 +162,18 @@ impl Port for File {
         }
         Ok(Answer { status: hdr.status, host_status: hdr.host_status, missing: hdr.resid, sense })
     }
+}
+
+/// Open the tray. The drive is opened non-blocking, so this works with or without a disc inside.
+pub fn eject(device: &str) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: c_int = 0o4000; // shortcut: Linux value on x86 and ARM; check it if other CPUs are added
+    let dev = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(device)?;
+    // SAFETY: CDROMEJECT takes no argument.
+    if unsafe { ioctl(dev.as_raw_fd(), CDROMEJECT, std::ptr::null_mut()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// The video tracks of the Video CD in `device`. Track 1 holds only the file system.
