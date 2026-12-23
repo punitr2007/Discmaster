@@ -809,6 +809,18 @@ mod tests {
         assert!(slow > 0 && bad > 0, "slow {slow}, unreadable {bad}");
         h.get_by_label_contains("% unreadable");
         shot(&mut h, "8-disc-map");
+
+        // Reading the layout again keeps the results for the same disc...
+        h.get_by_label("Read disc layout").click();
+        h.run_steps(2);
+        wait(&mut h, "layout again", |a| a.running.is_none());
+        assert!(h.state().adv.disc.lock().unwrap().scan.is_some(), "the scan of the same disc is kept");
+        // ...but not once another disc is in the drive.
+        fake::data_disc(&d, &vec![0u8; 60_000 * 2048]).unwrap();
+        h.get_by_label("Read disc layout").click();
+        h.run_steps(2);
+        wait(&mut h, "new disc", |a| a.running.is_none());
+        assert!(h.state().adv.disc.lock().unwrap().scan.is_none(), "results of the old disc are dropped");
     }
 
     #[cfg(not(windows))]
