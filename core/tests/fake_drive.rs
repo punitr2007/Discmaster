@@ -218,6 +218,17 @@ fn speed_test_times_data_discs_and_video_cds() {
 }
 
 #[test]
+fn a_big_dvd_is_mapped_and_timed_to_its_real_end() {
+    let d = fake::temp_dir("fake-big-dvd");
+    fake::data_disc(&d, &vec![0u8; 10_240 * 2048]).unwrap();
+    std::fs::write(d.join("faults"), "toc-end 1151849").unwrap(); // 255:59:74, as real drives report any DVD over 2.36 GB
+    let device = fake::drive(&d).device;
+    assert_eq!(discmaster_core::map::layout(&device).unwrap().used, 10_240);
+    let (tx, _rx) = mpsc::channel();
+    assert_eq!(discmaster_core::data::speed_test(&device, &Job::new(tx, Arc::default())).unwrap().len(), 3);
+}
+
+#[test]
 fn disc_map_finds_wear_and_damage() {
     use discmaster_core::map::{self, Health, Scan};
     let d = fake::temp_dir("fake-map");

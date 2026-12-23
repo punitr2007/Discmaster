@@ -102,7 +102,9 @@ fn toc(device: &str) -> Result<(Vec<TocTrack>, u32)> {
 
 /// Read where the tracks and data are. Quick: it only reads the table of contents.
 pub fn layout(device: &str) -> Result<DiscMap> {
-    let (regions, used) = match toc(device).ok().filter(|(t, _)| !t.is_empty()) {
+    // Drives report the end as minutes:seconds:frames, which stops at 255:59:74. Larger DVDs need the real size.
+    const MSF_MAX: u32 = (255 * 60 + 59) * 75 + 74 - 150;
+    let (regions, used) = match toc(device).ok().filter(|(t, end)| !t.is_empty() && *end < MSF_MAX) {
         Some((tracks, lead_out)) => {
             let ends = tracks.iter().skip(1).map(|t| t.start).chain([lead_out]);
             let regions = tracks
