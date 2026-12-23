@@ -246,8 +246,11 @@ impl App {
                 let (slot, dev) = (self.adv.disc.clone(), device.clone());
                 self.start("Reading disc layout", PathBuf::new(), false, move |_| {
                     let m = map::layout(&dev)?;
-                    *slot.lock().map_err(|_| discmaster_core::Error::Parse("internal error".into()))? =
-                        DiscState { map: Some(m), scan: None };
+                    let mut state = slot.lock().map_err(|_| discmaster_core::Error::Parse("internal error".into()))?;
+                    // Same disc: keep its health scan. Another disc: the old results no longer apply.
+                    if state.map.as_ref() != Some(&m) {
+                        *state = DiscState { map: Some(m), scan: None };
+                    }
                     Ok(Vec::new())
                 });
             }
