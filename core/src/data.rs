@@ -113,51 +113,54 @@ pub struct Speed {
 /// after up to 5 seconds of untimed reading so the drive is at full speed.
 /// Discs spin at a constant speed, so the outer edge reads fastest.
 pub fn speed_test(device: &str, job: &Job) -> Result<Vec<Speed>> {
-    const STEP: usize = 1 << 20;
     let path = Path::new(device);
-    let no_data = |_| {
-        Error::Parse(
-            "This disc has no data sectors to time. The speed test works with data CDs and DVDs, including DVD movies.".into(),
-        )
-    };
-    let src = open_with(device, true).at(path)?;
-    let size = src.size().at(path)?;
-    if size < 8 * STEP as u64 {
+    let map = crate::map::layout(device)?;
+    if map.used < 4096 {
         return Err(Error::Parse("This disc is too small to time.".into()));
     }
-    let (unit, kind) = if size > 900_000_000 { (1_385_000.0, "DVD") } else { (153_600.0, "CD") };
-    let steps = (size / 4 / STEP as u64).min(32);
-    let last = size / STEP as u64 - steps - 1;
-
-    let mut raw = vec![0u8; STEP + 4096];
-    let at = raw.as_ptr().align_offset(4096);
-    let buf = &mut raw[at..at + STEP];
+    // The disc map's reader: Video CD and audio tracks are read as raw sectors, which plain reads refuse.
+    let (sector_bytes, per_read, mut read) = crate::map::reader(device, &map)?;
+    let (unit, kind) = if map.media == crate::map::Media::Dvd { (1_385_000.0, "DVD") } else { (153_600.0, "CD") };
+    // About 32 MB per zone. The last 1 MB is left out: burned discs can end in a few unreadable sectors.
+    let span = (map.used / 4).min(16_384) / per_read * per_read;
+    let last = (map.used - 512 - span) / per_read * per_read;
+    let mut buf = vec![0u8; per_read as usize * sector_bytes];
+    let mut read_at = |lba: u32| match read(lba, per_read, &mut buf) {
+        Ok(()) => Ok(()),
+        Err(Fail::Sectors) => Err(Error::Parse(
+            "The drive cannot read part of this disc, so it cannot be timed. The disc map's health scan shows where.".into(),
+        )),
+        Err(Fail::Drive(e)) => Err(e).at(path),
+    };
 
     // Drives start slowly and speed up only after a few seconds of steady reading.
     job.stage("Spinning up", 1, 4);
-    let (warm, t0) = (steps.min(last / 2), Instant::now());
-    let mut spun = 0;
-    while spun < warm && t0.elapsed().as_secs() < 5 {
+    let (t0, mut spun) = (Instant::now(), 0);
+    while spun < span.min(last / 2) && t0.elapsed().as_secs() < 5 {
         job.check()?;
-        src.read_at(buf, spun * STEP as u64).map_err(no_data)?;
-        spun += 1;
+        read_at(spun)?;
+        spun += per_read;
     }
-    let zones = [("Inner edge", spun), ("Middle", last / 2), ("Outer edge", last)];
+    let zones = [("Inner edge", spun), ("Middle", last / 2 / per_read * per_read), ("Outer edge", last)];
     let mut results = Vec::new();
     for (i, (zone, first)) in zones.into_iter().enumerate() {
         job.stage(zone, i + 2, zones.len() + 1);
-        src.read_at(buf, first * STEP as u64).map_err(no_data)?; // move the laser there before timing
+        read_at(first)?; // move the laser there before timing
         let t0 = Instant::now();
-        for k in 1..=steps {
+        for done in (per_read..=span).step_by(per_read as usize) {
             job.check()?;
-            src.read_at(buf, (first + k) * STEP as u64).map_err(no_data)?;
+            read_at(first + done)?;
             #[allow(clippy::cast_precision_loss)]
-            job.percent(k as f32 * 100.0 / steps as f32, None);
+            job.percent(done as f32 * 100.0 / span as f32, None);
         }
+        let sectors_per_sec = f64::from(span) / t0.elapsed().as_secs_f64().max(1e-6);
         #[allow(clippy::cast_precision_loss)]
-        let rate = (steps * STEP as u64) as f64 / t0.elapsed().as_secs_f64().max(1e-6);
-        job.log(format!("{zone}: {:.1}x {kind}, {:.2} MB/s", rate / unit, rate / 1e6));
-        results.push(Speed { zone, bytes_per_sec: rate, times: rate / unit });
+        let rate = sectors_per_sec * sector_bytes as f64;
+        // 1x is 75 sectors a second on CD whatever their size, so speed counts sectors.
+        #[allow(clippy::cast_precision_loss)]
+        let times = sectors_per_sec * SECTOR as f64 / unit;
+        job.log(format!("{zone}: {times:.1}x {kind}, {:.2} MB/s", rate / 1e6));
+        results.push(Speed { zone, bytes_per_sec: rate, times });
     }
     Ok(results)
 }

@@ -164,7 +164,7 @@ impl Scan {
 use crate::raw_track::ReadSectors as Reader;
 
 /// How to read every sector: raw for CDs on Linux (any track type), plain data reads otherwise.
-fn reader(device: &str, map: &DiscMap) -> Result<(usize, u32, Reader)> {
+pub(crate) fn reader(device: &str, map: &DiscMap) -> Result<(usize, u32, Reader)> {
     let path = Path::new(device);
     let audio = map.regions.iter().any(|r| r.name.contains("audio"));
     #[cfg(not(windows))]
@@ -172,7 +172,7 @@ fn reader(device: &str, map: &DiscMap) -> Result<(usize, u32, Reader)> {
         return Ok((crate::sector::SECTOR_SIZE, 26, crate::raw_cd::raw_reader(device).at(path)?));
     }
     if audio || map.regions.len() > 1 {
-        return Err(Error::Parse("On Windows the health scan works for data discs only.".into()));
+        return Err(Error::Parse("On Windows this works with data discs only.".into()));
     }
     let src = data::open_uncached(device).at(path)?;
     let mut aligned = vec![0u8; 32 * data::SECTOR + 4096];

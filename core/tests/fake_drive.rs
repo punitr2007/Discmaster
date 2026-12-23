@@ -193,7 +193,7 @@ fn data_disc_damage_and_removal() {
 }
 
 #[test]
-fn speed_test_times_three_zones_and_explains_audio_cds() {
+fn speed_test_times_data_discs_and_video_cds() {
     let d = fake::temp_dir("fake-speed");
     let big: Vec<u8> = (0..20 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
     fake::data_disc(&d, &big).unwrap();
@@ -206,10 +206,20 @@ fn speed_test_times_three_zones_and_explains_audio_cds() {
     let logged = rx.try_iter().filter(|e| matches!(e, ProgressEvent::Log { line } if line.contains("x CD,"))).count();
     assert_eq!(logged, 3);
 
+    // Video CD tracks refuse plain reads; on Linux they are timed through raw reads.
+    let v = fake::temp_dir("fake-speed-vcd");
+    fake::video_cd(&v, &[vec![0u8; 6000 * 2324]]).unwrap();
+    let vcd = discmaster_core::data::speed_test(&fake::drive(&v).device, &job);
+    if cfg!(windows) {
+        assert!(vcd.unwrap_err().to_string().contains("data discs only"));
+    } else {
+        assert_eq!(vcd.unwrap().len(), 3);
+    }
+
     let a = fake::temp_dir("fake-speed-audio");
     fake::audio_cd(&a, &[pcm(90, 1)]).unwrap();
     let err = discmaster_core::data::speed_test(&fake::drive(&a).device, &job).unwrap_err().to_string();
-    assert!(err.contains("no data sectors") || err.contains("too small"), "{err}");
+    assert!(err.contains("too small"), "{err}");
 }
 
 #[test]
