@@ -9,7 +9,7 @@
 //! - `ejected`: if this file exists, the tray is open and there is no disc.
 //! - `disc.iso`: a data disc instead (2048-byte sectors); faults then count in those sectors.
 //! - `faults`: one problem per line: `bad SECTOR`, `flaky SECTOR TIMES`, `slow SECTOR MILLISECONDS`
-//!   or `removed-at SECTOR`.
+//!   or `removed-at SECTOR`; `toc-end SECTOR` gives a data disc a table of contents ending there.
 //!
 //! The device name is `fake:FOLDER`. The fake answers at the lowest level (SCSI commands on Linux,
 //! DeviceIoControl for Windows), so all code above that is the real code. It behaves as those
@@ -38,6 +38,7 @@ pub struct FakeDrive {
     flaky: RefCell<HashMap<u32, u32>>,
     slow: HashMap<u32, u64>,
     removed_at: u32,
+    toc_end: Option<u32>,
 }
 
 enum Problem {
@@ -123,6 +124,8 @@ struct Faults {
     /// Sector → milliseconds a read touching it takes.
     slow: HashMap<u32, u64>,
     removed_at: u32,
+    /// A data disc whose table of contents claims to end here.
+    toc_end: Option<u32>,
 }
 
 impl Faults {
@@ -135,6 +138,7 @@ impl Faults {
 
 fn faults(dir: &Path) -> io::Result<Faults> {
     let (mut bad, mut flaky, mut slow, mut removed_at) = (HashSet::new(), HashMap::new(), HashMap::new(), u32::MAX);
+    let mut toc_end = None;
     for line in std::fs::read_to_string(dir.join("faults")).unwrap_or_default().lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let num =
@@ -143,12 +147,13 @@ fn faults(dir: &Path) -> io::Result<Faults> {
             Some(&"bad") => drop(bad.insert(num(1)?)),
             Some(&"flaky") => drop(flaky.insert(num(1)?, num(2)?)),
             Some(&"removed-at") => removed_at = num(1)?,
+            Some(&"toc-end") => toc_end = Some(num(1)?),
             Some(&"slow") => drop(slow.insert(num(1)?, u64::from(num(2)?))),
             None => {}
             Some(_) => return Err(io::Error::other(format!("unknown fault: {line}"))),
         }
     }
-    Ok(Faults { bad, flaky, slow, removed_at })
+    Ok(Faults { bad, flaky, slow, removed_at, toc_end })
 }
 
 /// A data disc: `disc.iso` holds its 2048-byte sectors, and faults count in those sectors.
@@ -212,23 +217,28 @@ impl FakeDrive {
         if dir.join("ejected").exists() {
             return Err(io::Error::other("no disc in the drive"));
         }
-        let sheet = std::fs::read_to_string(dir.join("disc.cue"))?;
-        let tracks = cue::parse(&sheet).map_err(io::Error::other)?;
-        let mut drive = Self {
-            tracks: tracks.iter().map(|t| (t.kind == "AUDIO", t.index01 as u32)).collect(),
-            bin: std::fs::read(dir.join("disc.bin"))?,
-            bad: HashSet::new(),
-            flaky: RefCell::default(),
-            removed_at: u32::MAX,
-            slow: HashMap::new(),
-        };
         let f = faults(dir)?;
-        (drive.bad, *drive.flaky.get_mut(), drive.slow, drive.removed_at) = (f.bad, f.flaky, f.slow, f.removed_at);
-        Ok(drive)
+        let (tracks, bin) = if f.toc_end.is_some() {
+            (vec![(false, 0)], Vec::new())
+        } else {
+            let sheet = std::fs::read_to_string(dir.join("disc.cue"))?;
+            let tracks = cue::parse(&sheet).map_err(io::Error::other)?;
+            let tracks = tracks.iter().map(|t| (t.kind == "AUDIO", t.index01 as u32)).collect();
+            (tracks, std::fs::read(dir.join("disc.bin"))?)
+        };
+        Ok(Self {
+            tracks,
+            bin,
+            bad: f.bad,
+            flaky: RefCell::new(f.flaky),
+            slow: f.slow,
+            removed_at: f.removed_at,
+            toc_end: f.toc_end,
+        })
     }
 
     fn end(&self) -> u32 {
-        (self.bin.len() / SECTOR_SIZE) as u32
+        self.toc_end.unwrap_or((self.bin.len() / SECTOR_SIZE) as u32)
     }
 
     fn read(&self, lba: u32, count: u32, out: &mut [u8]) -> Result<(), Problem> {
