@@ -115,11 +115,11 @@ pub struct Speed {
 pub fn speed_test(device: &str, job: &Job) -> Result<Vec<Speed>> {
     let path = Path::new(device);
     let map = crate::map::layout(device)?;
-    // The disc map's reader: Video CD and audio tracks are read as raw sectors, which plain reads refuse.
-    let (sector_bytes, per_read, mut read) = crate::map::reader(device, &map)?;
     if map.used < 4096 {
         return Err(Error::Parse("This disc is too small to time.".into()));
     }
+    // The disc map's reader: Video CD and audio tracks are read as raw sectors, which plain reads refuse.
+    let (sector_bytes, per_read, mut read) = crate::map::reader(device, &map)?;
     let (unit, kind) = if map.media == crate::map::Media::Dvd { (1_385_000.0, "DVD") } else { (153_600.0, "CD") };
     // About 32 MB per zone. The last 1 MB is left out: burned discs can end in a few unreadable sectors.
     let span = (map.used / 4).min(16_384) / per_read * per_read;
