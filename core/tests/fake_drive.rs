@@ -206,15 +206,10 @@ fn speed_test_times_data_discs_and_video_cds() {
     let logged = rx.try_iter().filter(|e| matches!(e, ProgressEvent::Log { line } if line.contains("x CD,"))).count();
     assert_eq!(logged, 3);
 
-    // Video CD tracks refuse plain reads; on Linux they are timed through raw reads.
+    // Video CD tracks refuse plain reads, so they are timed through raw reads.
     let v = fake::temp_dir("fake-speed-vcd");
     fake::video_cd(&v, &[vec![0u8; 6000 * 2324]]).unwrap();
-    let vcd = discmaster_core::data::speed_test(&fake::drive(&v).device, &job);
-    if cfg!(windows) {
-        assert!(vcd.unwrap_err().to_string().contains("data discs only"));
-    } else {
-        assert_eq!(vcd.unwrap().len(), 3);
-    }
+    assert_eq!(discmaster_core::data::speed_test(&fake::drive(&v).device, &job).unwrap().len(), 3);
 
     let a = fake::temp_dir("fake-speed-audio");
     fake::audio_cd(&a, &[pcm(90, 1)]).unwrap();

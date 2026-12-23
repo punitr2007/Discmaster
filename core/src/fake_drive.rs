@@ -279,7 +279,9 @@ impl win_cd::Port for FakeDrive {
                 let [count, mode] = [8, 12].map(|i| u32::from_le_bytes(input[i..i + 4].try_into().unwrap()));
                 let lba = (offset / 2048) as u32;
                 let audio = self.tracks.iter().rev().find(|t| t.1 <= lba).is_some_and(|t| t.0);
-                if offset % 2048 != 0 || mode != win_cd::TRACK_MODE_CDDA || !audio {
+                // Like cdrom.sys: the requested mode must match the track, CD-DA for audio and XA for data.
+                let xa = mode == win_cd::TRACK_MODE_XA_FORM2;
+                if offset % 2048 != 0 || !(mode == win_cd::TRACK_MODE_CDDA && audio || xa && !audio) {
                     return win32(87); // ERROR_INVALID_PARAMETER
                 }
                 match self.read(lba, count, out) {

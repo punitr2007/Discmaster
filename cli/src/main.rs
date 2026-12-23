@@ -98,7 +98,7 @@ enum Cmd {
     Install,
     /// Open the drive tray (on Linux the disc is unmounted first).
     Eject { drive: String },
-    /// Time how fast the drive reads the disc in it (data CDs, DVDs and, on Linux, Video CDs).
+    /// Time how fast the drive reads the disc in it (data CDs, DVDs and Video CDs).
     Speed { drive: String },
     /// List the files on a disc or in an ISO image, biggest first.
     Files {

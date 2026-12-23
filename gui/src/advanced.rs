@@ -349,7 +349,7 @@ impl App {
         ui.label("Times reading about 100 MB at the inner edge, the middle and the outer edge of the disc.");
         ui.weak(
             "Discs spin at a constant speed, so the outer edge reads fastest. Drives also slow down by themselves \
-             for worn or home-burned discs. Works with data CDs and DVDs, DVD movies and, on Linux, Video CDs.",
+             for worn or home-burned discs. Works with data CDs and DVDs, DVD movies and Video CDs.",
         );
         let Some(drive) = self.selected_drive() else {
             ui.label("No CD/DVD drive found.");
