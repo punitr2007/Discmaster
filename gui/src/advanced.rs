@@ -254,17 +254,19 @@ impl App {
                     Ok(Vec::new())
                 });
             }
-            if let Some(m) = map.clone() {
+            if let Some(m) = &map {
                 // Drives read worn or home-burned discs at about 1 MB/s, good ones at 3-4 MB/s.
                 let minutes = |mb_s: f64| (f64::from(m.used) * 2048.0 / (mb_s * 1e6) / 60.0).ceil();
                 let scan_button =
                     egui::Button::new(format!("Scan health (reads the whole disc: {}-{} min)", minutes(3.5), minutes(1.0)));
                 if ui.add_enabled(idle, scan_button).clicked() {
-                    let s = Scan::new(&m);
-                    if let Ok(mut d) = self.adv.disc.lock() {
-                        d.scan = Some(s.clone());
-                    }
+                    let slot = self.adv.disc.clone();
                     self.start("Scanning disc health", PathBuf::new(), false, move |j| {
+                        // The disc may have been swapped since its layout was read.
+                        let m = map::layout(&device)?;
+                        let s = Scan::new(&m);
+                        *slot.lock().map_err(|_| discmaster_core::Error::Parse("internal error".into()))? =
+                            DiscState { map: Some(m.clone()), scan: Some(s.clone()) };
                         map::scan(&device, &m, &s, j).map(|()| Vec::new())
                     });
                 }
