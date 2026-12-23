@@ -15,6 +15,8 @@ use crate::{Error, Result, wav};
 pub const IOCTL_CDROM_READ_TOC: u32 = 0x0002_4000;
 pub const IOCTL_CDROM_RAW_READ: u32 = 0x0002_403E;
 pub const TRACK_MODE_CDDA: u32 = 2;
+/// CD-ROM XA Mode 2 sectors, as on a Video CD.
+pub const TRACK_MODE_XA_FORM2: u32 = 1;
 /// 20 × 2352 B stays under the 64 KiB transfer limit of many drivers.
 const CHUNK: u32 = 20;
 
@@ -71,13 +73,13 @@ pub fn read_toc(device: &str) -> Result<Vec<CdTrack>> {
         .collect())
 }
 
-fn read_cdda(dev: &dyn Port, lba: u32, count: u32, out: &mut [u8]) -> Result<(), Fail> {
+fn read_raw(dev: &dyn Port, mode: u32, lba: u32, count: u32, out: &mut [u8]) -> Result<(), Fail> {
     // RAW_READ_INFO from ntddcdrm.h: LARGE_INTEGER DiskOffset, ULONG SectorCount, TRACK_MODE_TYPE TrackMode.
-    // Quirk: DiskOffset is LBA × 2048 (cooked sector size) even though CDDA returns 2352-byte sectors.
+    // Quirk: DiskOffset is LBA × 2048 (cooked sector size) even though raw reads return 2352-byte sectors.
     let mut info = [0u8; 16];
     info[..8].copy_from_slice(&(i64::from(lba) * 2048).to_le_bytes());
     info[8..12].copy_from_slice(&count.to_le_bytes());
-    info[12..].copy_from_slice(&TRACK_MODE_CDDA.to_le_bytes());
+    info[12..].copy_from_slice(&mode.to_le_bytes());
     let tries = if count == 1 { 3 } else { 1 }; // a failed chunk is read again sector by sector
     for _ in 0..tries {
         match dev.ioctl(IOCTL_CDROM_RAW_READ, &info, out) {
@@ -93,12 +95,19 @@ fn read_cdda(dev: &dyn Port, lba: u32, count: u32, out: &mut [u8]) -> Result<(),
     Err(Fail::Sectors)
 }
 
+/// Raw 2352-byte reads of a Video CD's tracks, which plain 2048-byte reads refuse.
+#[cfg(windows)]
+pub(crate) fn xa_reader(device: &str) -> Result<crate::raw_track::ReadSectors> {
+    let dev = open(device)?;
+    Ok(Box::new(move |lba, n, out| read_raw(&*dev, TRACK_MODE_XA_FORM2, lba, n, out)))
+}
+
 pub fn rip_track(device: &str, t: &CdTrack, wav_path: &Path, job: &Job) -> Result<()> {
     if t.sectors == 0 {
         return Err(Error::Parse(format!("Track {} has no sectors.", t.number)));
     }
     let dev = open(device)?;
-    let read = move |lba, n, out: &mut [u8]| read_cdda(&*dev, lba, n, out);
+    let read = move |lba, n, out: &mut [u8]| read_raw(&*dev, TRACK_MODE_CDDA, lba, n, out);
     let mut track = RawTrack::new(t.start_lba, t.start_lba + t.sectors, CHUNK, SECTOR_BYTES as usize, Box::new(read));
     let mut out = BufWriter::with_capacity(1 << 20, File::create(wav_path).at(wav_path)?);
     let sectors = track.sectors();
