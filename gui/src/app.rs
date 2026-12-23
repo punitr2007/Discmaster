@@ -821,6 +821,18 @@ mod tests {
         h.run_steps(2);
         wait(&mut h, "new disc", |a| a.running.is_none());
         assert!(h.state().adv.disc.lock().unwrap().scan.is_none(), "results of the old disc are dropped");
+
+        // A scan reads the disc now in the drive, even when the picture still shows the last one.
+        std::fs::remove_file(d.join("faults")).unwrap();
+        fake::data_disc(&d, &vec![0u8; 40_000 * 2048]).unwrap();
+        h.get_by_label_contains("Scan health").click();
+        h.run_steps(2);
+        wait(&mut h, "scan of the swapped disc", |a| a.running.is_none());
+        let disc = h.state().adv.disc.clone();
+        let disc = disc.lock().unwrap();
+        assert_eq!(disc.map.as_ref().unwrap().used, 40_000, "the picture follows the disc");
+        let (good, _, bad) = disc.scan.as_ref().unwrap().counts();
+        assert!(good > 0 && bad == 0, "good {good}, unreadable {bad}");
     }
 
     #[cfg(not(windows))]
