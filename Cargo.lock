@@ -810,7 +810,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "discmaster"
-version = "3.2.4"
+version = "3.2.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "discmaster-core"
-version = "3.2.4"
+version = "3.2.5"
 dependencies = [
  "discmaster-core",
  "regex",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "discmaster-gui"
-version = "3.2.4"
+version = "3.2.5"
 dependencies = [
  "discmaster-core",
  "eframe",
