@@ -92,7 +92,7 @@ impl Drop for ChildGuard {
 fn parse_out_time(line: &str) -> Option<f64> {
     let us: i64 = line.strip_prefix("out_time_us=")?.trim().parse().ok()?;
     #[allow(clippy::cast_precision_loss)] // microseconds of media time
-    (us >= 0).then(|| us as f64 / 1e6)
+    (us >= 0).then_some(us as f64 / 1e6)
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // media time, never negative
