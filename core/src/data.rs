@@ -86,6 +86,8 @@ fn open_with(device: &str, uncached: bool) -> io::Result<Box<dyn Source>> {
             options.custom_flags(0x2000_0000); // FILE_FLAG_NO_BUFFERING
         }
         let file = options.open(format!(r"\\.\{}", device.trim_end_matches('\\')))?;
+        // If refused, the disc still reads up to the end of its file system.
+        let _ = crate::win::allow_whole_disc(&file);
         Ok(Box::new(Drive { file, device: device.into() }))
     }
     #[cfg(not(windows))]
