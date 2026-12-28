@@ -14,6 +14,7 @@ const OPEN_EXISTING: u32 = 3;
 pub const DRIVE_CDROM: u32 = 5;
 const IOCTL_STORAGE_EJECT_MEDIA: u32 = 0x002D_4808;
 const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007_405C;
+const FSCTL_ALLOW_EXTENDED_DASD_IO: u32 = 0x0009_0083;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -105,6 +106,15 @@ pub fn disc_length(drive: &str) -> io::Result<u64> {
     let mut len = [0u8; 8]; // GET_LENGTH_INFORMATION: one LARGE_INTEGER
     Device::open(drive)?.ioctl(IOCTL_DISK_GET_LENGTH_INFO, &[], &mut len)?;
     u64::try_from(i64::from_le_bytes(len)).map_err(io::Error::other)
+}
+
+/// Let `drive` (an open `\\.\D:`) be read to the end of the disc. Windows otherwise stops at the end of
+/// the file system, and discs can hold more after it.
+pub fn allow_whole_disc(drive: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    // `drive` still owns the handle, so it must not be closed here.
+    let device = std::mem::ManuallyDrop::new(Device(drive.as_raw_handle()));
+    device.ioctl(FSCTL_ALLOW_EXTENDED_DASD_IO, &[], &mut []).map(|_| ())
 }
 
 /// Drive roots such as `D:\` whose type is CD-ROM.

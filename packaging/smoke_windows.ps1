@@ -3,7 +3,6 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $app = "$root\target\dist\DiscMaster"
-$iso = "$root\tests\fixtures\vcd.iso"
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'DiscMaster.lnk'
 $installed = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B4B0C-6C0F-4B7E-9D0E-6B1D3B1C52A7}_is1'
 
@@ -22,6 +21,11 @@ $env:PATH = "$env:SystemRoot\System32" # only the bundled tools may be found
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "dm-smoke-$PID"
 $out = "$tmp\शादी"
 $dir = "$tmp\Disc Master"
+# Discs can hold data after the end of their file system, which must be copied too.
+$iso = "$tmp\vcd.iso"
+New-Item -ItemType Directory $tmp | Out-Null
+Copy-Item "$root\tests\fixtures\vcd.iso" $iso
+Add-Content $iso -AsByteStream -Value ([byte[]](, 0xAB * 204800))
 try {
     Mount-DiskImage $iso | Out-Null
     $drives = & "$app\discmaster.exe" --json drives | Out-String | ConvertFrom-Json
